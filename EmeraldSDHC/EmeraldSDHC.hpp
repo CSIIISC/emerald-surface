@@ -9,6 +9,7 @@
 #define EmeraldSDHC_hpp
 
 #include <IOKit/IOInterruptEventSource.h>
+#include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOService.h>
 #include <IOKit/pci/IOPCIDevice.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
@@ -28,8 +29,10 @@ class EmeraldSDHC : public IOService {
 private:
     IOService              *_device         = nullptr;
   bool                    _forceCardPresent = false;
+  bool                    _pollingInterrupts = false;
 IOWorkLoop             *_workLoop       = nullptr;
   IOInterruptEventSource *_intEventSource = nullptr;
+  IOTimerEventSource     *_pollTimer     = nullptr;
 
   //
   // Child slots.
@@ -43,6 +46,7 @@ IOWorkLoop             *_workLoop       = nullptr;
   EmeraldSDHCSlotInterruptAction _cardSlotActions[kSDHCMaximumSlotCount]  = { };
 
   void handleInterrupt(OSObject *owner, IOInterruptEventSource *src, int intCount);
+  void pollInterrupts(IOTimerEventSource *sender);
   bool probeCardSlots();
 
 public:

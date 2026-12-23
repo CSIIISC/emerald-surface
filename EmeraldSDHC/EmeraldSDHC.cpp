@@ -8,6 +8,9 @@
 #include "EmeraldSDHC.hpp"
 #include "EmeraldSDHCSlot.hpp"
 
+#include <IOKit/IORegistryEntry.h>
+#include <IOKit/acpi/IOACPITypes.h>
+
 OSDefineMetaClassAndStructors(EmeraldSDHC, super);
 
 bool EmeraldSDHC::start(IOService *provider) {
@@ -55,26 +58,36 @@ bool EmeraldSDHC::start(IOService *provider) {
       // Power the device on through ACPI if the parent ACPI device has a _PS0 method.
       // On Intel eMMC controllers this disables power gating and sets PCI D0.
       //
+            //
+      // Power the device on through ACPI _PS0. The ACPI device for this PCI
+      // function is not an ancestor in the IORegistry, so look it up by the
+      // PCI device's acpi-path property (e.g. IOACPIPlane:/_SB/PCI0@0/PEMC@1e0004).
       //
-      // Power the device on through ACPI _PS0. The ACPI device is usually an
-      // ancestor of the PCI device, not its immediate provider, so walk up the
-      // provider chain until an IOACPIPlatformDevice is found.
-      //
-      IOService *acpiCandidate = pciDevice->getProvider();
       IOACPIPlatformDevice *acpiDevice = nullptr;
-      while (acpiCandidate != nullptr) {
-        acpiDevice = OSDynamicCast(IOACPIPlatformDevice, acpiCandidate);
-        if (acpiDevice != nullptr) {
-          break;
-        }
-        acpiCandidate = acpiCandidate->getProvider();
-      }
+      OSString *acpiPathStr = OSDynamicCast(OSString, pciDevice->getProperty("acpi-path"));
+      const char *acpiPath = acpiPathStr != nullptr ? acpiPathStr->getCStringNoCopy()
+                                                     : "IOACPIPlane:/_SB/PCI0@0/PEMC@1e0004";
+      IORegistryEntry *acpiEntry = IORegistryEntry::fromPath(acpiPath, gIOACPIPlane);
+      acpiDevice = OSDynamicCast(IOACPIPlatformDevice, acpiEntry);
       if (acpiDevice != nullptr) {
         IOReturn psStatus = acpiDevice->evaluateObject("_PS0");
-        EMSYSLOG("ACPI _PS0 on %s result 0x%X", acpiDevice->getName(), psStatus);
+        EMSYSLOG("ACPI _PS0 on %s (%s) result 0x%X", acpiDevice->getName(), acpiPath, psStatus);
         IOSleep(50);
+        acpiDevice->release();
       } else {
-        EMSYSLOG("No ACPI provider found for PCI device");
+        EMSYSLOG("No ACPI device found at %s", acpiPath);
+        // Fall back to walking the provider chain.
+        IOService *acpiCandidate = pciDevice->getProvider();
+        while (acpiCandidate != nullptr) {
+          IOACPIPlatformDevice *candidate = OSDynamicCast(IOACPIPlatformDevice, acpiCandidate);
+          if (candidate != nullptr) {
+            IOReturn psStatus = candidate->evaluateObject("_PS0");
+            EMSYSLOG("ACPI _PS0 (fallback) on %s result 0x%X", candidate->getName(), psStatus);
+            IOSleep(50);
+            break;
+          }
+          acpiCandidate = acpiCandidate->getProvider();
+        }
       }
 
       pciDevice->setMemoryEnable(true);
@@ -93,9 +106,18 @@ bool EmeraldSDHC::start(IOService *provider) {
       break;
     }
 
-    _intEventSource = IOInterruptEventSource::interruptEventSource(this,
+        _intEventSource = IOInterruptEventSource::interruptEventSource(this,
                                                                    OSMemberFunctionCast(IOInterruptEventAction, this, &EmeraldSDHC::handleInterrupt),
-                                                                   provider);
+                                                                   pciDevice, 0);
+    if (_intEventSource == nullptr) {
+      EMSYSLOG("No hardware interrupt available; using polled interrupt mode");
+      _intEventSource = IOInterruptEventSource::interruptEventSource(this,
+                                                                   OSMemberFunctionCast(IOInterruptEventAction, this, &EmeraldSDHC::handleInterrupt),
+                                                                   nullptr, 0);
+      _pollingInterrupts = (_intEventSource != nullptr);
+    } else {
+      EMSYSLOG("Hardware interrupt event source created");
+    }
     if (_intEventSource == nullptr) {
       EMSYSLOG("Failed to create interrupt event source");
       break;
@@ -106,6 +128,20 @@ bool EmeraldSDHC::start(IOService *provider) {
       break;
     }
     _intEventSource->enable();
+
+    if (_pollingInterrupts) {
+      _pollTimer = IOTimerEventSource::timerEventSource(this,
+                                                       OSMemberFunctionCast(IOTimerEventSource::Action, this, &EmeraldSDHC::pollInterrupts));
+      if (_pollTimer != nullptr) {
+        status = _workLoop->addEventSource(_pollTimer);
+        if (status == kIOReturnSuccess) {
+          _pollTimer->setTimeoutMS(1);
+          EMSYSLOG("Polled interrupt timer started");
+        } else {
+          EMSYSLOG("Failed to add poll timer with status 0x%X", status);
+        }
+      }
+    }
 
     //
     // Probe card slots.
@@ -126,6 +162,13 @@ bool EmeraldSDHC::start(IOService *provider) {
 }
 
 void EmeraldSDHC::stop(IOService *provider) {
+  if (_pollTimer != nullptr) {
+    _pollTimer->cancelTimeout();
+    if (_workLoop != nullptr) {
+      _workLoop->removeEventSource(_pollTimer);
+    }
+    OSSafeReleaseNULL(_pollTimer);
+  }
   if (_intEventSource != nullptr) {
     _workLoop->removeEventSource(_intEventSource);
     OSSafeReleaseNULL(_intEventSource);
@@ -146,6 +189,13 @@ void EmeraldSDHC::handleInterrupt(OSObject *owner, IOInterruptEventSource *src, 
   //
   if (_cardSlotActions[0] != nullptr) {
     _cardSlotActions[0](_cardSlotTargets[0]);
+  }
+}
+
+void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
+  handleInterrupt(this, _intEventSource, 0);
+  if (_pollTimer != nullptr) {
+    _pollTimer->setTimeoutMS(1);
   }
 }
 
