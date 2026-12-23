@@ -48,6 +48,7 @@ public:
     }
     return readReg32(kSDHCRegPresentState) & kSDHCRegPresentStateCardInserted;
   }
+  inline bool isForceCardPresent() { return _hostController->isForceCardPresent(); }
   inline bool isCardWriteProtected() {
     return (readReg32(kSDHCRegPresentState) & kSDHCRegPresentStateCardWriteable) == 0;
   }

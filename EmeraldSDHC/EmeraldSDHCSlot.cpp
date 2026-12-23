@@ -208,6 +208,9 @@ bool EmeraldSDHCSlot::setControllerClock(UInt32 speedHz) {
   UInt32 baseClock = getControllerVersion() >= kSDHostControllerVersion3_00 ?
     (hcCaps & kSDHCRegCapabilitiesBaseClockMaskVer3) >> kSDHCRegCapabilitiesBaseClockShift :
     (hcCaps & kSDHCRegCapabilitiesBaseClockMaskVer1) >> kSDHCRegCapabilitiesBaseClockShift;
+  if (baseClock == 0) {
+    baseClock = 100;
+  }
   baseClock *= MHz;
   EMDBGLOG("Base clock is %u MHz", baseClock / MHz);
 
@@ -257,6 +260,9 @@ void EmeraldSDHCSlot::setControllerPower(bool enabled) {
   } else if (hcCaps & kSDHCRegCapabilitiesVoltage1_8Supported) {
     powerControl |= kSDHCRegPowerControlVDD1_1_8;
     EMDBGLOG("Card voltage: 1.8V");
+  } else {
+    powerControl |= kSDHCRegPowerControlVDD1_3_3;
+    EMDBGLOG("Card voltage: 3.3V (fallback)");
   }
   writeReg16(kSDHCRegPowerControl, powerControl);
 

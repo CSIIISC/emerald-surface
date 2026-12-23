@@ -72,12 +72,14 @@ void EmeraldSDHCBlockStorageDevice::handleCardChange() {
 bool EmeraldSDHCBlockStorageDevice::resetCard() {
   IOReturn status;
   SDACommandResponse resp;
-  
+
   //
-  // Assume card installed is a v2 SD card.
-  // The first reset command is identical for all types.
+  // This driver only supports MMC/eMMC cards. The Surface Go 2 internal
+  // storage is eMMC, and SD cards are not supported anyway.
+  // Detecting SD first (CMD8/ACMD41) misclassifies eMMC as an SD card
+  // because an eMMC may respond to CMD8, so force MMC mode here.
   //
-  _cardType = kSDACardTypeSD_200;
+  _cardType = kSDACardTypeMMC;
 
   //
   // Tell all cards to go to idle state.
@@ -89,86 +91,23 @@ bool EmeraldSDHCBlockStorageDevice::resetCard() {
   EMDBGLOG("Card has been reset and should be in IDLE status");
 
   //
-  // Issue SEND_IF_COND to card.
-  // If no response, this is either is SD 1.0 or MMC.
+  // Reset again before MMC initialization, as in the Linux flow.
   //
-  status = doSyncCommand(kSDCommandSendIfCond, 0x1AA, kSDATimeout_2sec);
-  if (status == kIOReturnTimeout) {
-    EMDBGLOG("Card did not respond to SEND_IF_COND, not an SD 2.00 card");
-    _cardType = kSDACardTypeSD_Legacy;
-  } else if (status != kIOReturnSuccess) {
+  status = doSyncCommand(kSDCommandGoIdleState, 0, kSDATimeout_10sec);
+  if (status != kIOReturnSuccess) {
     return false;
   }
+  EMDBGLOG("Card has been reset again and should be in IDLE status");
 
   //
-  // Issue SD card initialization command.
+  // Send OCR to cards until card startup has completed and the busy bit is set.
   //
-  EMDBGLOG("Initializing %s card", _cardType == kSDACardTypeSD_Legacy ? "MMC or legacy SD" : "SD 2.00");
-  for (int i = 0; i < 20; i++) {
-    status = doSyncCommand(kSDAppCommandSendOpCond, kSDAOCRInitValue, kSDATimeout_2sec, &resp);
-
-    //
-    // No response indicates an MMC card.
-    //
-    if (status == kIOReturnTimeout && _cardType == kSDACardTypeSD_Legacy) {
-      EMDBGLOG("Card did not respond to SEND_OP_COND, not an SD card");
-      _cardType = kSDACardTypeMMC;
-      break;
-    } else if (status != kIOReturnSuccess) {
-      return false;
-    }
-
-    if (resp.bytes4[0] & kSDAOCRCardBusy) {
-      break;
-    }
-
-    //
-    // Spec indicates to wait 1sec between attempts.
-    //
-    IOSleep(1000);
-  }
-  
-  //
-  // TODO: SD card not supported.
-  //
-  if (isSDCard()) {
-    EMSYSLOG("SD cards currently unsupported");
-    return false;
-  }
-
-  //
-  // Check if SD card has started.
-  //
-  if (isSDCard()) {
-    //
-    // If card is still not ready, abort.
-    //
-    if (!(resp.bytes4[0] & kSDAOCRCardBusy)) {
-      EMSYSLOG("Timed out initializing card");
-      return false;
-    }
-    _isCardHighCapacity = resp.bytes4[0] & kSDAOCRCCSHighCapacity;
-
-  //
-  // Reset and start MMC card.
-  //
-  } else {
-    status = doSyncCommand(kSDCommandGoIdleState, 0, kSDATimeout_10sec);
+  do {
+    status = doSyncCommand(kMMCCommandSendOpCond, 0x00FF8000 | 0x40000000, kSDATimeout_10sec, &resp);
     if (status != kIOReturnSuccess) {
       return false;
     }
-    EMDBGLOG("Card has been reset again and should be in IDLE status");
-
-    //
-    // Send OCR to cards until card startup has completed and bit is set.
-    //
-    do {
-      status = doSyncCommand(kMMCCommandSendOpCond, 0x00FF8000 | 0x40000000, kSDATimeout_10sec, &resp); // TODO: fix values here
-      if (status != kIOReturnSuccess) {
-        return false;
-      }
-    } while (!(resp.bytes4[0] & BIT31));
-  }
+  } while (!(resp.bytes4[0] & BIT31));
 
   EMDBGLOG("Card type %u has been reset successfully and should now be in READY status", _cardType);
   return true;
@@ -632,7 +571,7 @@ bool EmeraldSDHCBlockStorageDevice::setMMCSpeed(MMCTimingSpeed speed) {
   // Set host control 2 register for HS200 and HS400 modes.
   //
   UInt16 hcControl2 = _cardSlot->readReg16(kSDHCRegHostControl2);
-  hcControl2 &= ~(kSDHCRegHostControl21_8VSignaling | kSDHCRegHostControl2UHS_Mask);
+  hcControl2 &= ~(kSDHCRegHostControl21_8VSignaling | kSDHCRegHostControl2UHS_Mask | kSDHCRegHostControl2PresetValueEnable);
   if (speed == kMMCTimingSpeedHS200) {
     hcControl2 |= kSDHCRegHostControl21_8VSignaling | kSDHCRegHostControl2UHS_SDR104;
   } else if (speed == kMMCTimingSpeedHS400) {
@@ -669,6 +608,17 @@ bool EmeraldSDHCBlockStorageDevice::initCard() {
     return false;
   }
   _cardSlot->setControllerPower(true);
+
+  //
+  // Pulse eMMC hardware reset (Intel controllers use bit 4 of power control).
+  //
+  if (_cardSlot->isForceCardPresent()) {
+    UInt8 pc = _cardSlot->readReg8(kSDHCRegPowerControl);
+    _cardSlot->writeReg8(kSDHCRegPowerControl, (UInt8)(pc | 0x10));
+    IODelay(9);
+    _cardSlot->writeReg8(kSDHCRegPowerControl, pc);
+    IOSleep(1);
+  }
 
   //
   // Reset and probe the card.

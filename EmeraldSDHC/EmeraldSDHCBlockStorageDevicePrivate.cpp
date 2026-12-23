@@ -87,8 +87,10 @@ bool EmeraldSDHCBlockStorageDevice::initController() {
   _cardSlot->writeReg8(kSDHCRegTimeoutControl, 0xE);
   _cardSlot->writeReg16(kSDHCRegNormalIntStatusEnable, -1);
   _cardSlot->writeReg16(kSDHCRegErrorIntStatusEnable, -1);
-  _cardSlot->writeReg16(kSDHCRegNormalIntSignalEnable, kSDHCRegNormalIntStatusCommandComplete | kSDHCRegNormalIntStatusTransferComplete
-                        | kSDHCRegNormalIntStatusDMAInterrupt | kSDHCRegNormalIntStatusBufferWriteReady | kSDHCRegNormalIntStatusBufferReadReady);
+  _cardSlot->writeReg16(kSDHCRegNormalIntSignalEnable, -1);
+  _cardSlot->writeReg16(kSDHCRegErrorIntSignalEnable, -1);
+  // Disable preset values (broken on Intel eMMC).
+  _cardSlot->writeReg16(kSDHCRegHostControl2, _cardSlot->readReg16(kSDHCRegHostControl2) & ~kSDHCRegHostControl2PresetValueEnable);
   _cardSlot->setControllerInsertionEvents(true);
   
   return true;
