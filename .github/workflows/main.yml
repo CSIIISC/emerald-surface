@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          path: MacKernelSDK
+
+      - name: Build Debug
+        run: xcodebuild -jobs 1 -configuration Debug -arch x86_64
+
+      - name: Build Release
+        run: xcodebuild -jobs 1 -configuration Release -arch x86_64
+
+      - name: Package
+        run: |
+          mkdir -p artifacts
+          cd build/Debug && zip -r -y ../../artifacts/EmeraldSDHC-Debug.zip EmeraldSDHC.kext
+          cd ../Release && zip -r -y ../../artifacts/EmeraldSDHC-Release.zip EmeraldSDHC.kext
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: EmeraldSDHC-kexts
+          path: artifacts/*.zip

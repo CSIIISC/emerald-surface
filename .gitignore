@@ -1,0 +1,13 @@
+.DS_Store
+DerivedData
+xcuserdata
+project.xcworkspace
+build
+xcshareddata
+Lilu.kext
+/MacKernelSDK
+/clang32
+
+obj
+out
+artifacts
