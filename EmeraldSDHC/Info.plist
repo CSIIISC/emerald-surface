@@ -27,7 +27,7 @@
 			<key>IOClass</key>
 			<string>EmeraldSDHC</string>
 			<key>IOPCIClassMatch</key>
-			<string>0x08050000 0x08050100</string>
+			<string>0x08050000 0xffff0000</string>
 			<key>IOProbeScore</key>
 			<integer>1000</integer>
 			<key>IOProviderClass</key>
