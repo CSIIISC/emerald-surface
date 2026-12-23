@@ -741,6 +741,13 @@ bool EmeraldSDHCBlockStorageDevice::sendAsyncCommand(const SDACommandTableEntry 
   _cardSlot->writeReg32(kSDHCRegArgument, arg);
   _cardSlot->writeReg16(kSDHCRegCommand, (cmdIndex << 8) | cmdResponse);
   EMIODBGLOG("Sent %s command %u with arg 0x%X (response bits 0x%X)", isSDCard() ? "SD" : "MMC", cmdIndex, arg, cmdResponse);
+  //
+  // Diagnostic: check whether the controller ever signals command completion.
+  //
+  IODelay(2000);
+  EMSYSLOG("DIAG cmd %u: present=0x%X int=0x%X err=0x%X admaerr=0x%X", cmdIndex,
+           _cardSlot->readReg32(kSDHCRegPresentState), _cardSlot->readReg16(kSDHCRegNormalIntStatus),
+           _cardSlot->readReg16(kSDHCRegErrorIntStatus), _cardSlot->readReg8(kSDHCRegADMAErrorStatus));
   //return true;// !((cmdResponse == kSDAResponseTypeR0) || (cmdEntry->flags & kSDACommandFlagsIgnoreCmdComplete));
   return (cmdEntry->flags & kSDACommandFlagsIgnoreCmdComplete) == 0;
 }

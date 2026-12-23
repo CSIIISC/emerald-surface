@@ -135,7 +135,7 @@ bool EmeraldSDHC::start(IOService *provider) {
       if (_pollTimer != nullptr) {
         status = _workLoop->addEventSource(_pollTimer);
         if (status == kIOReturnSuccess) {
-          _pollTimer->setTimeoutMS(1);
+          _pollTimer->setTimeoutMS(5);
           EMSYSLOG("Polled interrupt timer started");
         } else {
           EMSYSLOG("Failed to add poll timer with status 0x%X", status);
@@ -193,9 +193,23 @@ void EmeraldSDHC::handleInterrupt(OSObject *owner, IOInterruptEventSource *src, 
 }
 
 void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
-  handleInterrupt(this, _intEventSource, 0);
+  //
+  // Only forward to slot handlers when the controller actually has a pending
+  // interrupt status. Reading 0 (no hardware interrupt) avoids busy-looping and
+  // false command completions in polled mode.
+  //
+  bool hasPending = false;
+  if (_cardSlotBaseMemory[0] != nullptr) {
+    volatile UInt16 *statusReg = (volatile UInt16 *)((UInt8 *)_cardSlotBaseMemory[0] + 0x30);
+    hasPending = (*statusReg != 0);
+  } else {
+    hasPending = true;
+  }
+  if (hasPending) {
+    handleInterrupt(this, _intEventSource, 0);
+  }
   if (_pollTimer != nullptr) {
-    _pollTimer->setTimeoutMS(1);
+    _pollTimer->setTimeoutMS(5);
   }
 }
 
