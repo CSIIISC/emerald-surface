@@ -55,17 +55,33 @@ bool EmeraldSDHC::start(IOService *provider) {
       // Power the device on through ACPI if the parent ACPI device has a _PS0 method.
       // On Intel eMMC controllers this disables power gating and sets PCI D0.
       //
-      IOACPIPlatformDevice *acpiDevice = OSDynamicCast(IOACPIPlatformDevice, pciDevice->getProvider());
+      //
+      // Power the device on through ACPI _PS0. The ACPI device is usually an
+      // ancestor of the PCI device, not its immediate provider, so walk up the
+      // provider chain until an IOACPIPlatformDevice is found.
+      //
+      IOService *acpiCandidate = pciDevice->getProvider();
+      IOACPIPlatformDevice *acpiDevice = nullptr;
+      while (acpiCandidate != nullptr) {
+        acpiDevice = OSDynamicCast(IOACPIPlatformDevice, acpiCandidate);
+        if (acpiDevice != nullptr) {
+          break;
+        }
+        acpiCandidate = acpiCandidate->getProvider();
+      }
       if (acpiDevice != nullptr) {
         IOReturn psStatus = acpiDevice->evaluateObject("_PS0");
-        EMSYSLOG("ACPI _PS0 result 0x%X", psStatus);
+        EMSYSLOG("ACPI _PS0 on %s result 0x%X", acpiDevice->getName(), psStatus);
+        IOSleep(50);
       } else {
-        EMSYSLOG("No ACPI provider for PCI device");
+        EMSYSLOG("No ACPI provider found for PCI device");
       }
 
       pciDevice->setMemoryEnable(true);
       pciDevice->setBusMasterEnable(true);
       EMSYSLOG("PCI command after enable: 0x%04X", pciDevice->configRead16((UInt8)0x04));
+      EMSYSLOG("PCI BAR0: 0x%08X, device memory count: %u",
+               pciDevice->configRead32((UInt8)0x10), (unsigned)pciDevice->getDeviceMemoryCount());
     }
 
     //
