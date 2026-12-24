@@ -205,7 +205,7 @@ bool EmeraldSDHCBlockStorageDevice::probeCard() {
       //
       // If MMC CID specifies BGA, this is eMMC and is a non-removable, embedded card.
       //
-      _isCardEmbedded = !isSDCard() && _cardCID.mmc.cbx == kMMCCID_CBXEmbedded;
+      _isCardEmbedded = !isSDCard() && (_cardCID.mmc.cbx == kMMCCID_CBXEmbedded || _cardSlot->isForceCardPresent());
       EMDBGLOG("Found %s card (embedded: %u) %s %s", isSDCard() ? "SD" : "MMC",
                _isCardEmbedded, _cardVendorName, _cardProductName);
       cardFound = true;

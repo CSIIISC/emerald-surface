@@ -69,7 +69,11 @@ typedef enum {
 
 #define kSDAMaxBlocksPerTransfer  61440
 
-#define kSDANumADMA2Descriptors   ((kSDAMaxBlocksPerTransfer * kSDABlockSize) / PAGE_SIZE)
+//
+// One descriptor per 4KB segment covers a full transfer.  Extra descriptors
+// absorb a buffer that is not aligned to the segment size.
+//
+#define kSDANumADMA2Descriptors   (((kSDAMaxBlocksPerTransfer * kSDABlockSize) / PAGE_SIZE) + 64)
 
 #define kSDAMaskTimeout           100000
 

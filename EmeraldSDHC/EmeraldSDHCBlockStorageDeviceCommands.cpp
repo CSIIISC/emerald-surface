@@ -300,6 +300,7 @@ IOReturn EmeraldSDHCBlockStorageDevice::doAsyncCommandWithData(UInt32 command, U
   cmdArgs.blockSize              = blockSize;
   cmdArgs.memoryDescriptor       = memoryDescriptor;
   cmdArgs.memoryDescriptorOffset = memoryDescriptorOffset;
+  cmdArgs.callerThread           = current_thread();
 
   return _cmdGate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this,
                                                   &EmeraldSDHCBlockStorageDevice::doAsyncCommandGated),
@@ -356,7 +357,11 @@ IOReturn EmeraldSDHCBlockStorageDevice::doAsyncCommandGated(EmeraldSDHCAsyncComm
   // Commands issued by the recovery thread bypass the normal queue.  Normal
   // requests wait in the queue until recovery completes.
   //
-  command->isRecoveryCommand = _needsCardRecovery && (_recoveryOwnerThread == current_thread());
+  //
+  // doAsyncCommandGated runs on the work loop thread, so compare against the
+  // thread that submitted the command, not current_thread().
+  //
+  command->isRecoveryCommand = _needsCardRecovery && (args->callerThread == _recoveryOwnerThread);
   if (command->isRecoveryCommand) {
     _recoveryQueuedCommand = command;
     EMIODBGLOG("Added recovery command 0x%X", args->command);
@@ -377,10 +382,10 @@ void EmeraldSDHCBlockStorageDevice::startNextCommand() {
 
   if (_needsCardRecovery) {
     //
-    // While card recovery is in progress, only the recovery thread may run
-    // commands, and only its own commands.  Normal requests stay queued.
+    // While card recovery is in progress, only the command submitted by the
+    // recovery thread may run.  Normal requests stay queued.
     //
-    if (_recoveryOwnerThread == current_thread() && _recoveryQueuedCommand != nullptr) {
+    if (_recoveryQueuedCommand != nullptr) {
       nextCommand = _recoveryQueuedCommand;
       _recoveryQueuedCommand = nullptr;
     }
@@ -499,7 +504,13 @@ void EmeraldSDHCBlockStorageDevice::handleCardRecovery() {
 }
 
 IOReturn EmeraldSDHCBlockStorageDevice::resumeAfterRecoveryGated() {
-  if (_currentCommand == nullptr && !_needsCardRecovery) {
+  if (_needsCardRecovery) {
+    //
+    // A command failed again while recovery was finishing.  Start recovery
+    // again instead of leaving the queue blocked with no thread scheduled.
+    //
+    scheduleCardRecovery();
+  } else if (_currentCommand == nullptr) {
     startNextCommand();
   }
   return kIOReturnSuccess;
@@ -513,7 +524,11 @@ void EmeraldSDHCBlockStorageDevice::handleAsyncIOChunkCompletion(void *parameter
   }
   (void)actualByteCount;
 
-  if (OSDecrementAtomic(&state->pending) == 0) {
+  //
+  // OSDecrementAtomic returns the value before the decrement, so a return
+  // value of 1 means this completion took the count to zero.
+  //
+  if (OSDecrementAtomic(&state->pending) == 1) {
     IOReturn            finalStatus = state->status;
     UInt64              finalBytes  = finalStatus == kIOReturnSuccess ? state->totalBytes : 0;
     IOStorageCompletion finalCompletion = state->completion;

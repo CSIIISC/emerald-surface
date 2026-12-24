@@ -33,6 +33,7 @@ typedef struct {
   UInt32              blockSize;
   IOMemoryDescriptor  *memoryDescriptor;
   IOByteCount         memoryDescriptorOffset;
+  thread_t            callerThread;
 } EmeraldSDHCAsyncCommandArgs;
 
 typedef struct {

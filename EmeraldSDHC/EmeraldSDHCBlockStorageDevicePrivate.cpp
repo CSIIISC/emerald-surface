@@ -99,6 +99,13 @@ bool EmeraldSDHCBlockStorageDevice::initController() {
   //
   _isCardSelected = false;
 
+  //
+  // Reset restores Host Control 1 to SDMA mode.  Re-apply the DMA mode that
+  // prepareAsyncDataTransfer() uses (parseMMCExtendedCSD() runs before
+  // switchMMCSpeed() during recovery).
+  //
+  _cardSlot->setControllerDMAMode(_hcTransferType);
+
   _cardSlot->writeReg8(kSDHCRegTimeoutControl, 0xE);
   _cardSlot->writeReg16(kSDHCRegNormalIntStatusEnable, -1);
   _cardSlot->writeReg16(kSDHCRegErrorIntStatusEnable, -1);
