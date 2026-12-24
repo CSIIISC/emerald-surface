@@ -135,8 +135,7 @@ bool EmeraldSDHC::start(IOService *provider) {
       if (_pollTimer != nullptr) {
         status = _workLoop->addEventSource(_pollTimer);
         if (status == kIOReturnSuccess) {
-          _pollTimer->setTimeoutMS(5);
-          EMSYSLOG("Polled interrupt timer started");
+          EMSYSLOG("Polled interrupt timer ready");
         } else {
           EMSYSLOG("Failed to add poll timer with status 0x%X", status);
         }
@@ -162,6 +161,7 @@ bool EmeraldSDHC::start(IOService *provider) {
 }
 
 void EmeraldSDHC::stop(IOService *provider) {
+  _pollActive = false;
   if (_pollTimer != nullptr) {
     _pollTimer->cancelTimeout();
     if (_workLoop != nullptr) {
@@ -192,7 +192,23 @@ void EmeraldSDHC::handleInterrupt(OSObject *owner, IOInterruptEventSource *src, 
   }
 }
 
+void EmeraldSDHC::setInterruptPollingActive(bool active) {
+  if (_pollTimer == nullptr || _pollActive == active) {
+    return;
+  }
+  _pollActive = active;
+  if (active) {
+    _pollTimer->setTimeoutMS(1);
+  } else {
+    _pollTimer->cancelTimeout();
+  }
+}
+
 void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
+  if (!_pollActive) {
+    return;
+  }
+
   //
   // Only forward to slot handlers when the controller actually has a pending
   // interrupt status. Reading 0 (no hardware interrupt) avoids busy-looping and
@@ -200,16 +216,16 @@ void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
   //
   bool hasPending = false;
   if (_cardSlotBaseMemory[0] != nullptr) {
-    volatile UInt16 *statusReg = (volatile UInt16 *)((UInt8 *)_cardSlotBaseMemory[0] + 0x30);
+    volatile UInt16 *statusReg = (volatile UInt16 *)((volatile UInt8 *)_cardSlotBaseMemory[0] + kSDHCRegNormalIntStatus);
     hasPending = (*statusReg != 0);
-  } else {
-    hasPending = true;
   }
   if (hasPending) {
     handleInterrupt(this, _intEventSource, 0);
   }
-  if (_pollTimer != nullptr) {
-    _pollTimer->setTimeoutMS(5);
+
+  // A completed command may have deactivated polling, so check again.
+  if (_pollActive && _pollTimer != nullptr) {
+    _pollTimer->setTimeoutMS(1);
   }
 }
 

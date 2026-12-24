@@ -425,11 +425,15 @@ IOReturn EmeraldSDHCBlockStorageDevice::doAsyncReadWrite(IOMemoryDescriptor *buf
       }
     }
 
-    if (doAsyncCommandWithData(cmdIndex, _isCardHighCapacity ? blockStart : blockStart * kSDABlockSize,
-                               kSDATimeout_120sec, blockCountRemaining == 0 ? completion : nullptr, blockCount, (UInt32) nblks,
-                               kSDABlockSize, buffer, offset) != kIOReturnSuccess) {
-      EMSYSLOG("Failed to start data transfer");
-      return kIOReturnNoResources;
+    IOReturn cmdStatus = doAsyncCommandWithData(cmdIndex, _isCardHighCapacity ? blockStart : blockStart * kSDABlockSize,
+                                                kSDATimeout_120sec, blockCountRemaining == 0 ? completion : nullptr, blockCount, (UInt32) nblks,
+                                                kSDABlockSize, buffer, offset);
+    if (cmdStatus != kIOReturnSuccess) {
+      EMSYSLOG("Failed to start data transfer with status 0x%X", cmdStatus);
+      if (blockCountRemaining == 0 && completion != nullptr) {
+        IOStorage::complete(completion, cmdStatus, 0);
+      }
+      return cmdStatus;
     }
 
     //

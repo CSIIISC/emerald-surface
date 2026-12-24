@@ -161,6 +161,8 @@ private:
   void flushCommandQueue();
   
   void doAsyncIO(UInt16 interruptStatus = 0);
+  void startNextCommand();
+  void abortCurrentCommand(IOReturn result, bool resetHost);
   IOReturn prepareAsyncDataTransfer(EmeraldSDHCCommand *command);
   IOReturn executeAsyncDataTransfer(EmeraldSDHCCommand *command, UInt16 interruptStatus);
   bool sendAsyncCommand(const SDACommandTableEntry *cmdEntry, UInt32 arg);

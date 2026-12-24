@@ -30,7 +30,8 @@ private:
     IOService              *_device         = nullptr;
   bool                    _forceCardPresent = false;
   bool                    _pollingInterrupts = false;
-IOWorkLoop             *_workLoop       = nullptr;
+  bool                    _pollActive        = false;
+  IOWorkLoop             *_workLoop       = nullptr;
   IOInterruptEventSource *_intEventSource = nullptr;
   IOTimerEventSource     *_pollTimer     = nullptr;
 
@@ -90,6 +91,12 @@ public:
   // Embedded (soldered) eMMC controllers do not report card-detect state reliably.
   //
   inline bool isForceCardPresent() const { return _forceCardPresent; }
+
+  //
+  // Polled interrupt mode helpers. The poll timer only runs while a command is
+  // active in polled mode, so idle I/O does not cause periodic wakeups.
+  //
+  void setInterruptPollingActive(bool active);
 };
 
 #endif

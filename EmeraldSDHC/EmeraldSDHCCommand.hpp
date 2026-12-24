@@ -50,6 +50,7 @@ public:
   EmeraldSDHCState state;
   const SDACommandTableEntry *cmdEntry;
   UInt32               cmdArgument;
+  UInt32               timeoutMS = 0;
   bool needsResponse = false;
   SDACommandResponse *cmdResponse;
   

@@ -127,6 +127,17 @@
 #define kSDHCRegNormalIntStatusErrorInterrupt     BIT15
 
 #define kSDHCRegErrorIntStatus                  0x32
+#define kSDHCRegErrorIntStatusCommandTimeout    BIT0
+#define kSDHCRegErrorIntStatusCommandCRC        BIT1
+#define kSDHCRegErrorIntStatusCommandEndBit     BIT2
+#define kSDHCRegErrorIntStatusCommandIndex      BIT3
+#define kSDHCRegErrorIntStatusDataTimeout       BIT4
+#define kSDHCRegErrorIntStatusDataCRC           BIT5
+#define kSDHCRegErrorIntStatusDataEndBit        BIT6
+#define kSDHCRegErrorIntStatusCurrentLimit      BIT7
+#define kSDHCRegErrorIntStatusAutoCMD12         BIT8
+#define kSDHCRegErrorIntStatusADMA              BIT9
+#define kSDHCRegErrorIntStatusTuning            BIT12
 #define kSDHCRegNormalIntStatusEnable           0x34
 #define kSDHCRegErrorIntStatusEnable            0x36
 #define kSDHCRegNormalIntSignalEnable           0x38

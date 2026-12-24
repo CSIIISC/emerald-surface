@@ -49,6 +49,7 @@ public:
     return readReg32(kSDHCRegPresentState) & kSDHCRegPresentStateCardInserted;
   }
   inline bool isForceCardPresent() { return _hostController->isForceCardPresent(); }
+  inline void setInterruptPollingActive(bool active) { _hostController->setInterruptPollingActive(active); }
   inline bool isCardWriteProtected() {
     return (readReg32(kSDHCRegPresentState) & kSDHCRegPresentStateCardWriteable) == 0;
   }

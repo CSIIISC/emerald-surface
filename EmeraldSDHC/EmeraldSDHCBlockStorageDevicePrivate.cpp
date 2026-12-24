@@ -15,17 +15,34 @@
 
 void EmeraldSDHCBlockStorageDevice::handleInterrupt() {
   UInt16 intStatus = _cardSlot->readReg16(kSDHCRegNormalIntStatus);
-
-  EMIODBGLOG("Interrupt (slot bits 0x%X)! 0x%X", _cardSlot->readReg16(kSDHCRegHostControllerSlotIntStatus), intStatus);
-  _cardSlot->writeReg16(kSDHCRegNormalIntStatus, intStatus);
-
-  //
-  // Log error interrupts.
-  //
-  if (intStatus & kSDHCRegNormalIntStatusErrorInterrupt) {
-    EMSYSLOG("Error interrupt: error status 0x%X, ADMA error status 0x%X",
-             _cardSlot->readReg16(kSDHCRegErrorIntStatus), _cardSlot->readReg8(kSDHCRegADMAErrorStatus));
+  if (intStatus == 0) {
+    return;
   }
+
+  UInt16 errStatus = _cardSlot->readReg16(kSDHCRegErrorIntStatus);
+  EMIODBGLOG("Interrupt (slot bits 0x%X)! normal 0x%X error 0x%X",
+             _cardSlot->readReg16(kSDHCRegHostControllerSlotIntStatus), intStatus, errStatus);
+
+  //
+  // Any error interrupt fails the current command immediately instead of
+  // leaving it pending until the (possibly long) I/O timeout expires.
+  //
+  if ((intStatus & kSDHCRegNormalIntStatusErrorInterrupt) || errStatus != 0) {
+    IOReturn result = kIOReturnIOError;
+    if (errStatus & (kSDHCRegErrorIntStatusCommandTimeout | kSDHCRegErrorIntStatusDataTimeout)) {
+      result = kIOReturnTimeout;
+    }
+
+    if (_currentCommand != nullptr) {
+      abortCurrentCommand(result, true);
+    } else {
+      _cardSlot->writeReg16(kSDHCRegErrorIntStatus, 0xFFFF);
+      _cardSlot->writeReg16(kSDHCRegNormalIntStatus, intStatus);
+    }
+    return;
+  }
+
+  _cardSlot->writeReg16(kSDHCRegNormalIntStatus, intStatus);
 
   //
   // Cancel I/O operations for card removal.
@@ -53,14 +70,11 @@ void EmeraldSDHCBlockStorageDevice::handleInterrupt() {
 }
 
 void EmeraldSDHCBlockStorageDevice::handleIOTimeout(IOTimerEventSource *sender) {
-  EMSYSLOG("Command timeout! error bits 0x%X, present state 0x%X",
-           _cardSlot->readReg16(kSDHCRegErrorIntStatus), _cardSlot->readReg32(kSDHCRegPresentState));
-  _cardSlot->resetController(kSDHCRegSoftwareResetCmd);
-  _cardSlot->resetController(kSDHCRegSoftwareResetDat);
+  EMSYSLOG("Command timeout! error bits 0x%X, normal 0x%X, present state 0x%X",
+           _cardSlot->readReg16(kSDHCRegErrorIntStatus), _cardSlot->readReg16(kSDHCRegNormalIntStatus),
+           _cardSlot->readReg32(kSDHCRegPresentState));
   if (_currentCommand != nullptr) {
-    _currentCommand->result = kIOReturnTimeout;
-    _currentCommand->state = kEmeraldSDHCStateComplete;
-    doAsyncIO();
+    abortCurrentCommand(kIOReturnTimeout, true);
   }
 }
 
