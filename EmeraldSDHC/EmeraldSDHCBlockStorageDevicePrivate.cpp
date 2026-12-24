@@ -12,6 +12,7 @@
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/scsi/IOSCSIProtocolInterface.h>
 #include <IOKit/storage/IOBlockStorageDriver.h>
+#include <IOKit/storage/IOStorage.h>
 
 void EmeraldSDHCBlockStorageDevice::handleInterrupt() {
   UInt16 intStatus = _cardSlot->readReg16(kSDHCRegNormalIntStatus);
@@ -118,6 +119,17 @@ void EmeraldSDHCBlockStorageDevice::setStorageProperties() {
   //   should never disappear during system operation.
   //
   setProperty(kSDAEmbeddedSlotKey, _isCardEmbedded);
+
+  //
+  // Advertise write barrier support.  doSynchronize() flushes the card cache, so
+  // barriers are safe for file systems such as APFS.
+  //
+  OSDictionary *featuresDict = OSDictionary::withCapacity(1);
+  if (featuresDict != nullptr) {
+    featuresDict->setObject(kIOStorageFeatureBarrier, kOSBooleanTrue);
+    setProperty(kIOStorageFeaturesKey, featuresDict);
+    featuresDict->release();
+  }
 
   //
   // Build Protocol Characteristics dictionary.

@@ -12,6 +12,7 @@
 #include <IOKit/IOCommandGate.h>
 #include <IOKit/IODMACommand.h>
 #include <IOKit/IOCommandPool.h>
+#include <IOKit/storage/IOStorage.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <IOKit/IOTimerEventSource.h>
 
@@ -205,6 +206,7 @@ public:
   UInt32 doGetFormatCapacities(UInt64 *capacities, UInt32 capacitiesMaxCount) const APPLE_KEXT_OVERRIDE;
   IOReturn doLockUnlockMedia(bool doLock) APPLE_KEXT_OVERRIDE;
   IOReturn doSynchronizeCache() APPLE_KEXT_OVERRIDE;
+  IOReturn doSynchronize(UInt64 block, UInt64 nblks, IOStorageSynchronizeOptions options = 0) APPLE_KEXT_OVERRIDE;
   char *getVendorString() APPLE_KEXT_OVERRIDE;
   char *getProductString() APPLE_KEXT_OVERRIDE;
   char *getRevisionString() APPLE_KEXT_OVERRIDE;

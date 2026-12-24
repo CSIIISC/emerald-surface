@@ -748,12 +748,20 @@ bool EmeraldSDHCBlockStorageDevice::sendAsyncCommand(const SDACommandTableEntry 
   
   int ddd = 0;
   if (cmdIndex != kSDCommandGoIdleState) {
-    while (_cardSlot->readReg32(kSDHCRegPresentState) & (kSDHCRegPresentStateCardCmdInhibit | kSDHCRegPresentStateCardDatInhibit)) {
+    //
+    // A write command can complete in the host controller before the eMMC has
+    // finished programming.  The card then holds DAT0 low (busy) and does not
+    // answer the next command.  Wait for DAT0 to be released before sending
+    // any command, in addition to the controller inhibit bits.
+    //
+    while (_cardSlot->readReg32(kSDHCRegPresentState)
+           & (kSDHCRegPresentStateCardCmdInhibit | kSDHCRegPresentStateCardDatInhibit | kSDHCRegPresentStateDatLineActive)
+           || (_cardSlot->readReg32(kSDHCRegPresentState) & kSDHCRegPresentStateDatLineLevel) == 0) {
       IODelay(10);
       ddd++;
 
       if (ddd > 500000) {
-        EMSYSLOG("Timeout waiting for CMD/DAT inhibit! state %X int %X err %X adma err %X",
+        EMSYSLOG("Timeout waiting for CMD/DAT inhibit or card busy! state %X int %X err %X adma err %X",
                  _cardSlot->readReg32(kSDHCRegPresentState), _cardSlot->readReg16(kSDHCRegNormalIntStatus),
                  _cardSlot->readReg16(kSDHCRegErrorIntStatus), _cardSlot->readReg8(kSDHCRegADMAErrorStatus));
         abortCurrentCommand(kIOReturnTimeout, true);

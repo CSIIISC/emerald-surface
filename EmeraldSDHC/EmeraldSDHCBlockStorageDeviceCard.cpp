@@ -360,6 +360,8 @@ bool EmeraldSDHCBlockStorageDevice::parseMMCExtendedCSD() {
   _isCardHighCapacity = true;
   _cardBlockCount = _mmcExtendedCSD.sectorCount;
 
+  EMDBGLOG("eMMC cache: size 0x%X, control 0x%X, flush policy 0x%X", _mmcExtendedCSD.cacheSize,
+           _mmcExtendedCSD.cacheControl, _mmcExtendedCSD.cacheFlushPolicy);
   EMDBGLOG("Card type: 0x%X, driver strengths: 0x%X", _mmcExtendedCSD.deviceType, _mmcExtendedCSD.driverStrength);
   EMDBGLOG("CSD version: 0x%X, ExtCSD version: 0x%X", _mmcExtendedCSD.csdStructure, _mmcExtendedCSD.extendedCSDRevision);
   EMDBGLOG("Block count: %u (%llu bytes), high capacity: %u", _cardBlockCount, (UInt64)_cardBlockCount * kSDABlockSize, _isCardHighCapacity);

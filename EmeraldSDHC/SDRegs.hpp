@@ -73,8 +73,10 @@
 #define kSDHCRegPresentState                  0x24
 #define kSDHCRegPresentStateCardCmdInhibit    BIT0
 #define kSDHCRegPresentStateCardDatInhibit    BIT1
+#define kSDHCRegPresentStateDatLineActive     BIT2
 #define kSDHCRegPresentStateCardInserted      BIT16
 #define kSDHCRegPresentStateCardWriteable     BIT19
+#define kSDHCRegPresentStateDatLineLevel      BIT20
 
 #define kSDHCRegHostControl1                0x28
 #define kSDHCRegHostControl1LEDOn           BIT0

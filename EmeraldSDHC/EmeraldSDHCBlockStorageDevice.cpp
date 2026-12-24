@@ -256,7 +256,30 @@ IOReturn EmeraldSDHCBlockStorageDevice::doLockUnlockMedia(bool doLock) {
 
 IOReturn EmeraldSDHCBlockStorageDevice::doSynchronizeCache() {
   EMDBGLOG("start");
-  return _cardSlot->isCardPresent() ? kIOReturnSuccess : kIOReturnNoMedia;
+  if (!_cardSlot->isCardPresent()) {
+    return kIOReturnNoMedia;
+  }
+
+  //
+  // Flush the eMMC write cache when it is enabled.  If the cache is disabled, writes
+  // already go directly to the media.
+  //
+  if (!isSDCard() && isExtendedCSDSupported() && _mmcExtendedCSD.cacheSize != 0
+      && (_mmcExtendedCSD.cacheControl & 0x1) != 0) {
+    if (!switchMMCExtendedCSD(kMMCSwitchAccessWriteByte, __offsetof(MMCExtendedCSDRegister, flushCache), 1)) {
+      EMSYSLOG("Failed to flush eMMC cache");
+      return kIOReturnIOError;
+    }
+    EMDBGLOG("eMMC cache flushed");
+  }
+  return kIOReturnSuccess;
+}
+
+IOReturn EmeraldSDHCBlockStorageDevice::doSynchronize(UInt64 block, UInt64 nblks, IOStorageSynchronizeOptions options) {
+  //
+  // A full cache flush satisfies both a normal synchronize and a write barrier.
+  //
+  return doSynchronizeCache();
 }
 
 char* EmeraldSDHCBlockStorageDevice::getVendorString() {
