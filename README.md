@@ -48,7 +48,8 @@ After boot, run:
 
 `dmesg | grep -i emerald | head -80`
 
-Save the output to the USB and share it when asking for help.
+Save the output to the USB if you want to debug it yourself.
+This project is provided as-is, with no promise of support.
 
 ## Credits
 
