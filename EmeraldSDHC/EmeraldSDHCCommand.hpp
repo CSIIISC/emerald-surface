@@ -19,6 +19,7 @@
 
 typedef enum : UInt32 {
   kEmeraldSDHCStateStart,
+  kEmeraldSDHCStateSetBlockCountSent,
   kEmeraldSDHCStateCardSelectionSent,
   kEmeraldSDHCStateAppCommandSent,
   kEmeraldSDHCStateCommandSent,
@@ -52,6 +53,8 @@ public:
   UInt32               cmdArgument;
   UInt32               timeoutMS = 0;
   bool needsResponse = false;
+  bool blockCountSet = false;
+  bool isRecoveryCommand = false;
   SDACommandResponse *cmdResponse;
   
   IOMemoryDescriptor *memoryDescriptor;

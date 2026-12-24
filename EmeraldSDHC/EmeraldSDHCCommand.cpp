@@ -27,6 +27,8 @@ bool EmeraldSDHCCommand::init() {
 void EmeraldSDHCCommand::zeroCommand() {
   state = kEmeraldSDHCStateDone;
   needsResponse = false;
+  blockCountSet = false;
+  isRecoveryCommand = false;
   memoryDescriptor = nullptr;
   memoryDescriptorOffset = 0;
   currentDataOffset = 0;

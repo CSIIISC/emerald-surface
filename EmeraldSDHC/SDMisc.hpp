@@ -73,7 +73,7 @@ typedef enum {
 
 #define kSDAMaskTimeout           100000
 
-#define kSDAInitialCommandPoolSize 10
+#define kSDAInitialCommandPoolSize 32
 
 typedef enum {
   kSDABusWidth1,

@@ -101,6 +101,11 @@ bool EmeraldSDHCBlockStorageDevice::start(IOService *provider) {
       EMSYSLOG("Failed to initialize sync command lock");
       break;
     }
+    _syncCommandMutex = IORecursiveLockAlloc();
+    if (_syncCommandMutex == nullptr) {
+      EMSYSLOG("Failed to initialize sync command mutex");
+      break;
+    }
 
     //
     // Initialize card change thread.
@@ -108,6 +113,15 @@ bool EmeraldSDHCBlockStorageDevice::start(IOService *provider) {
     _cardChangeThread = thread_call_allocate(OSMemberFunctionCast(thread_call_func_t, this, &EmeraldSDHCBlockStorageDevice::handleCardChange), this);
     if (_cardChangeThread == nullptr) {
       EMSYSLOG("Failed to create card change thread");
+      break;
+    }
+
+    //
+    // Initialize card recovery thread.
+    //
+    _recoveryThread = thread_call_allocate(OSMemberFunctionCast(thread_call_func_t, this, &EmeraldSDHCBlockStorageDevice::handleCardRecovery), this);
+    if (_recoveryThread == nullptr) {
+      EMSYSLOG("Failed to create card recovery thread");
       break;
     }
 
@@ -180,9 +194,20 @@ void EmeraldSDHCBlockStorageDevice::stop(IOService *provider) {
     _cardChangeThread = nullptr;
   }
 
+  _needsCardRecovery = false;
+  if (_recoveryThread != nullptr) {
+    thread_call_cancel_wait(_recoveryThread);
+    thread_call_free(_recoveryThread);
+    _recoveryThread = nullptr;
+  }
+
   if (_syncCommandLock != nullptr) {
     IOLockFree(_syncCommandLock);
     _syncCommandLock = nullptr;
+  }
+  if (_syncCommandMutex != nullptr) {
+    IORecursiveLockFree(_syncCommandMutex);
+    _syncCommandMutex = nullptr;
   }
   
   for (int i = 0; i < kSDAInitialCommandPoolSize; i++) {
@@ -212,8 +237,10 @@ IOReturn EmeraldSDHCBlockStorageDevice::setPowerState(unsigned long powerStateOr
         // Reset controller and card.
         //
         EMDBGLOG("Wake request received");
+        IORecursiveLockLock(_syncCommandMutex);
         initController();
         initCard();
+        IORecursiveLockUnlock(_syncCommandMutex);
 
         _isMachineSleeping = false;
         EMDBGLOG("Wake request complete");
@@ -271,6 +298,20 @@ IOReturn EmeraldSDHCBlockStorageDevice::doSynchronizeCache() {
       return kIOReturnIOError;
     }
     EMDBGLOG("eMMC cache flushed");
+  }
+
+  //
+  // Send SEND_STATUS through the command queue.  It runs after all queued I/O,
+  // and the command engine waits for DAT0 to be released before sending it.
+  // When this call returns, all writes have finished programming to the media,
+  // which is required for a barrier or cache sync.
+  //
+  if (!isSDCard()) {
+    IOReturn status = doSyncCommand(kMMCCommandSendStatus, _cardAddress << kSDARelativeAddressShift, kSDATimeout_30sec);
+    if (status != kIOReturnSuccess) {
+      EMSYSLOG("SEND_STATUS failed during cache sync with status 0x%X", status);
+      return status;
+    }
   }
   return kIOReturnSuccess;
 }
@@ -383,6 +424,10 @@ IOReturn EmeraldSDHCBlockStorageDevice::doAsyncReadWrite(IOMemoryDescriptor *buf
   if (nblks > UINT32_MAX) {
     return kIOReturnNoResources;
   }
+  if (nblks == 0) {
+    IOStorage::complete(completion, kIOReturnSuccess, 0);
+    return kIOReturnSuccess;
+  }
 
   //
   // Sleep if machine was previously sleeping to allow controller/card to be reset.
@@ -411,13 +456,32 @@ IOReturn EmeraldSDHCBlockStorageDevice::doAsyncReadWrite(IOMemoryDescriptor *buf
   blockStart = (UInt32) block;
   blockCountRemaining = nblks;
 
+  //
+  // Large requests are split into several commands.  A shared tracker is used so
+  // the caller completion is called exactly once, after all chunks complete or
+  // the first chunk fails.
+  //
+  UInt32 chunkCount = (UInt32)((nblks + kSDAMaxBlocksPerTransfer - 1) / kSDAMaxBlocksPerTransfer);
+  EmeraldSDHCAsyncIOChunkState *tracker = nullptr;
+  if (chunkCount > 1) {
+    tracker = (EmeraldSDHCAsyncIOChunkState *)IOMalloc(sizeof (*tracker));
+    if (tracker == nullptr) {
+      return kIOReturnNoMemory;
+    }
+    tracker->pending = (SInt32)chunkCount;
+    tracker->status = kIOReturnSuccess;
+    tracker->actualByteCount = 0;
+    tracker->totalBytes = nblks * kSDABlockSize;
+    memcpy(&tracker->completion, completion, sizeof (IOStorageCompletion));
+  }
+
+  UInt32 chunksQueued = 0;
   do {
     //
     // Most SD host controllers have a max possible block count of 65535 per transfer.
     // To meet macOS requirements, the max we can do per command is 61440.
     //
     if (blockCountRemaining > kSDAMaxBlocksPerTransfer) {
-      EMIODBGLOG("%s LBA %llu of %llu blocks %llX", buffer->getDirection() == kIODirectionIn ? "Read" : "Write", block, nblks, completion);
       blockCount = kSDAMaxBlocksPerTransfer;
       blockCountRemaining -= blockCount;
       EMIODBGLOG("%u blocks are too big, splitting %x off", blockCountRemaining, offset);
@@ -436,28 +500,51 @@ IOReturn EmeraldSDHCBlockStorageDevice::doAsyncReadWrite(IOMemoryDescriptor *buf
     } else {
       cmdIndex = isSDCard() ? (UInt32) kSDCommandWriteMultipleBlock : (UInt32) kMMCCommandWriteMultipleBlock;
     }
-    
+
     //
-    // MMC/eMMC uses CMD23 (SET_BLOCK_COUNT) to tell the card how many blocks are in the transfer.
+    // For MMC/eMMC, CMD23 (SET_BLOCK_COUNT) is sent by the command state machine
+    // directly before this data command, so no other queued command can be
+    // inserted between the block count and the data transfer.
     //
-    if (!isSDCard()) {
-      IOReturn cmdStatus = doSyncCommand(kMMCCommandSetBlockCount, blockCount, kSDATimeout_10sec);
-      if (cmdStatus != kIOReturnSuccess) {
-        EMSYSLOG("Failed to send SET_BLOCK_COUNT with status 0x%X", cmdStatus);
-        return cmdStatus;
-      }
+    IOStorageCompletion chunkCompletion;
+    IOStorageCompletion *cmdCompletion;
+    if (tracker != nullptr) {
+      chunkCompletion.action = OSMemberFunctionCast(IOStorageCompletionAction, this, &EmeraldSDHCBlockStorageDevice::handleAsyncIOChunkCompletion);
+      chunkCompletion.target = this;
+      chunkCompletion.parameter = tracker;
+      cmdCompletion = &chunkCompletion;
+    } else {
+      cmdCompletion = completion;
     }
 
     IOReturn cmdStatus = doAsyncCommandWithData(cmdIndex, _isCardHighCapacity ? blockStart : blockStart * kSDABlockSize,
-                                                kSDATimeout_120sec, blockCountRemaining == 0 ? completion : nullptr, blockCount, (UInt32) nblks,
+                                                kSDATimeout_120sec, cmdCompletion, blockCount, blockCount,
                                                 kSDABlockSize, buffer, offset);
     if (cmdStatus != kIOReturnSuccess) {
       EMSYSLOG("Failed to start data transfer with status 0x%X", cmdStatus);
-      if (blockCountRemaining == 0 && completion != nullptr) {
-        IOStorage::complete(completion, cmdStatus, 0);
+
+      //
+      // IOBlockStorageDriver completes the request itself when doAsyncReadWrite
+      // returns an error.  Do not call the completion here in that case.
+      //
+      if (tracker == nullptr) {
+        return cmdStatus;
       }
-      return cmdStatus;
+      if (chunksQueued == 0) {
+        IOFree(tracker, sizeof (*tracker));
+        return cmdStatus;
+      }
+
+      //
+      // Some chunks are already queued, so the request must complete
+      // asynchronously.  Report this and all remaining chunks as failed.
+      //
+      for (UInt32 i = chunksQueued; i < chunkCount; i++) {
+        handleAsyncIOChunkCompletion(tracker, cmdStatus, 0);
+      }
+      return kIOReturnSuccess;
     }
+    chunksQueued++;
 
     //
     // Move to next set of blocks.

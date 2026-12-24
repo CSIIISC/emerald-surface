@@ -62,10 +62,11 @@ void EmeraldSDHCBlockStorageDevice::handleCardChange() {
     EMDBGLOG("Card was removed");
   }
 
-  if (!initController()) {
-    return;
+  IORecursiveLockLock(_syncCommandMutex);
+  if (initController()) {
+    cardStatus = initCard();
   }
-  cardStatus = initCard();
+  IORecursiveLockUnlock(_syncCommandMutex);
   messageClients(kIOMessageMediaStateHasChanged, reinterpret_cast<void*>(cardStatus ? kIOMediaStateOnline : kIOMediaStateOffline), 0);
 }
 

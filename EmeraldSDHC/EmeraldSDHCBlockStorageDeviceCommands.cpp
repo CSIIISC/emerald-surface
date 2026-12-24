@@ -8,6 +8,7 @@
 //
 
 #include "EmeraldSDHCBlockStorageDevice.hpp"
+#include <libkern/OSAtomic.h>
 
 static const SDACommandTableEntry MMCCommandTable[] = {
   // 0 - 9
@@ -26,7 +27,7 @@ static const SDACommandTableEntry MMCCommandTable[] = {
   { kMMCCommandSendCID,             kSDAResponseTypeR2,   kSDADataDirectionNone },
   { kMMCCommandReadDatUntilStop,    kSDAResponseTypeR1,   kSDADataDirectionCardToHost,  kSDACommandFlagsNeedsSelection },
   { kMMCCommandStopTransmission,    kSDAResponseTypeR1,   kSDADataDirectionNone },
-  { kMMCCommandSendStatus,          kSDAResponseTypeR1,   kSDADataDirectionNone },
+  { kMMCCommandSendStatus,          kSDAResponseTypeR1,   kSDADataDirectionNone,        kSDACommandFlagsNeedsSelection },
   { kMMCCommandInvalid,             kSDAResponseTypeR0,   kSDADataDirectionNone,        kSDACommandFlagsNeedsSelection },
   { kMMCCommandGoInactiveState,     kSDAResponseTypeR0,   kSDADataDirectionNone },
   { kMMCCommandSetBlockLength,      kSDAResponseTypeR1,   kSDADataDirectionNone,        kSDACommandFlagsNeedsSelection },
@@ -244,14 +245,17 @@ IOReturn EmeraldSDHCBlockStorageDevice::doSyncCommandWithData(UInt32 command, UI
   EMDBGLOG("Doing a sync command 0x%X", command);
 
   //
-  // Create structures for sleeping for async command completion.
+  // Each synchronous command waits on its own stack state, so several sync
+  // callers can coexist (for example a recovery command and a cache sync).
   //
+  EmeraldSDHCSyncWaitState waitState;
+  waitState.done = false;
+  waitState.status = kIOReturnTimeout;
+
   IOStorageCompletion syncCompletion = { };
   syncCompletion.action = OSMemberFunctionCast(IOStorageCompletionAction, this, &EmeraldSDHCBlockStorageDevice::handleSyncCommandCompletion);
   syncCompletion.target = this;
-  syncCompletion.parameter = nullptr;
-  _isSleepingSyncCommand = true;
-  _syncCommandResult = kIOReturnTimeout;
+  syncCompletion.parameter = &waitState;
 
   status = doAsyncCommandWithData(command, argument, timeout, &syncCompletion,
                                   blockCount, blockCount, blockSize, memoryDescriptor, memoryDescriptorOffset, response);
@@ -260,12 +264,10 @@ IOReturn EmeraldSDHCBlockStorageDevice::doSyncCommandWithData(UInt32 command, UI
   }
 
   IOLockLock(_syncCommandLock);
-  while (_isSleepingSyncCommand) {
-    IOLockSleep(_syncCommandLock, &_isSleepingSyncCommand, THREAD_INTERRUPTIBLE);
+  while (!waitState.done) {
+    IOLockSleep(_syncCommandLock, &waitState, THREAD_INTERRUPTIBLE);
   }
-
-  _isSleepingSyncCommand = false;
-  status = _syncCommandResult;
+  status = waitState.status;
   IOLockUnlock(_syncCommandLock);
 
   return status;
@@ -274,11 +276,12 @@ IOReturn EmeraldSDHCBlockStorageDevice::doSyncCommandWithData(UInt32 command, UI
 void EmeraldSDHCBlockStorageDevice::handleSyncCommandCompletion(void *parameter, IOReturn status, UInt64 actualByteCount) {
   EMIODBGLOG("Woken up to complete sync command");
 
+  EmeraldSDHCSyncWaitState *waitState = (EmeraldSDHCSyncWaitState *)parameter;
   IOLockLock(_syncCommandLock);
-  _syncCommandResult = status;
-  _isSleepingSyncCommand  = false;
+  waitState->status = status;
+  waitState->done = true;
+  IOLockWakeup(_syncCommandLock, waitState, true);
   IOLockUnlock(_syncCommandLock);
-  IOLockWakeup(_syncCommandLock, &_isSleepingSyncCommand, true);
 }
 
 IOReturn EmeraldSDHCBlockStorageDevice::doAsyncCommandWithData(UInt32 command, UInt32 argument, UInt32 timeout, IOStorageCompletion *completion,
@@ -349,8 +352,18 @@ IOReturn EmeraldSDHCBlockStorageDevice::doAsyncCommandGated(EmeraldSDHCAsyncComm
   command->timeoutMS = args->timeout;
   command->state = kEmeraldSDHCStateStart;
 
-  addCommandToQueue(command);
-  EMIODBGLOG("Added command 0x%X to queue", args->command);
+  //
+  // Commands issued by the recovery thread bypass the normal queue.  Normal
+  // requests wait in the queue until recovery completes.
+  //
+  command->isRecoveryCommand = _needsCardRecovery && (_recoveryOwnerThread == current_thread());
+  if (command->isRecoveryCommand) {
+    _recoveryQueuedCommand = command;
+    EMIODBGLOG("Added recovery command 0x%X", args->command);
+  } else {
+    addCommandToQueue(command);
+    EMIODBGLOG("Added command 0x%X to queue", args->command);
+  }
 
   if (_currentCommand == nullptr) {
     startNextCommand();
@@ -360,7 +373,22 @@ IOReturn EmeraldSDHCBlockStorageDevice::doAsyncCommandGated(EmeraldSDHCAsyncComm
 }
 
 void EmeraldSDHCBlockStorageDevice::startNextCommand() {
-  _currentCommand = getNextCommandQueue();
+  EmeraldSDHCCommand *nextCommand = nullptr;
+
+  if (_needsCardRecovery) {
+    //
+    // While card recovery is in progress, only the recovery thread may run
+    // commands, and only its own commands.  Normal requests stay queued.
+    //
+    if (_recoveryOwnerThread == current_thread() && _recoveryQueuedCommand != nullptr) {
+      nextCommand = _recoveryQueuedCommand;
+      _recoveryQueuedCommand = nullptr;
+    }
+  } else {
+    nextCommand = getNextCommandQueue();
+  }
+
+  _currentCommand = nextCommand;
   if (_currentCommand != nullptr) {
     if (_currentCommand->timeoutMS == 0) {
       _currentCommand->timeoutMS = kSDATimeout_10sec;
@@ -395,6 +423,11 @@ void EmeraldSDHCBlockStorageDevice::abortCurrentCommand(IOReturn result, bool re
   _currentCommand->result = result;
   _currentCommand->state = kEmeraldSDHCStateComplete;
 
+  //
+  // Block the start of any queued command until the card is reinitialized.
+  //
+  _needsCardRecovery = true;
+
   if (resetHost) {
     _cardSlot->writeReg16(kSDHCRegErrorIntStatus, 0xFFFF);
     _cardSlot->writeReg16(kSDHCRegNormalIntStatus, 0xFFFF);
@@ -403,6 +436,91 @@ void EmeraldSDHCBlockStorageDevice::abortCurrentCommand(IOReturn result, bool re
   }
 
   doAsyncIO();
+
+  //
+  // After any failed command, reinitialize the controller and card before any
+  // further request runs.  A reset of the host data lines alone does not reset
+  // the card state, and a card left busy or in data state ignores all commands.
+  //
+  scheduleCardRecovery();
+}
+
+void EmeraldSDHCBlockStorageDevice::scheduleCardRecovery() {
+  _needsCardRecovery = true;
+
+  //
+  // If the recovery thread is already running, it will retry by itself.
+  //
+  if (_recoveryThread == nullptr || _recoveryOwnerThread != nullptr || _recoveryScheduled) {
+    return;
+  }
+  _recoveryScheduled = true;
+  thread_call_enter(_recoveryThread);
+}
+
+void EmeraldSDHCBlockStorageDevice::handleCardRecovery() {
+  int attempt = 0;
+
+  _recoveryScheduled = false;
+  _recoveryOwnerThread = current_thread();
+
+  //
+  // Serialize with other full reinitialization sequences.
+  //
+  IORecursiveLockLock(_syncCommandMutex);
+
+  while (_needsCardRecovery) {
+    attempt++;
+    if (attempt == 1) {
+      EMSYSLOG("Reinitializing card after command failure");
+    } else if ((attempt % 20) == 0) {
+      EMSYSLOG("Card recovery attempt %d failed, still retrying", attempt);
+    }
+
+    //
+    // initCard() pulses the eMMC hardware reset and runs the full identification
+    // and configuration sequence again.
+    //
+    if (initController() && initCard()) {
+      _needsCardRecovery = false;
+      break;
+    }
+    IOSleep(100);
+  }
+
+  IORecursiveLockUnlock(_syncCommandMutex);
+  _recoveryOwnerThread = nullptr;
+  EMSYSLOG("Card recovery complete after %d attempt(s)", attempt);
+
+  if (_cmdGate != nullptr) {
+    _cmdGate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this,
+                                             &EmeraldSDHCBlockStorageDevice::resumeAfterRecoveryGated));
+  }
+}
+
+IOReturn EmeraldSDHCBlockStorageDevice::resumeAfterRecoveryGated() {
+  if (_currentCommand == nullptr && !_needsCardRecovery) {
+    startNextCommand();
+  }
+  return kIOReturnSuccess;
+}
+
+void EmeraldSDHCBlockStorageDevice::handleAsyncIOChunkCompletion(void *parameter, IOReturn status, UInt64 actualByteCount) {
+  EmeraldSDHCAsyncIOChunkState *state = (EmeraldSDHCAsyncIOChunkState *)parameter;
+
+  if (status != kIOReturnSuccess && state->status == kIOReturnSuccess) {
+    state->status = status;
+  }
+  (void)actualByteCount;
+
+  if (OSDecrementAtomic(&state->pending) == 0) {
+    IOReturn            finalStatus = state->status;
+    UInt64              finalBytes  = finalStatus == kIOReturnSuccess ? state->totalBytes : 0;
+    IOStorageCompletion finalCompletion = state->completion;
+
+    IOFree(state, sizeof (*state));
+    IOStorage::complete(&finalCompletion, finalStatus, finalBytes);
+  }
 }
 
 void EmeraldSDHCBlockStorageDevice::doAsyncIO(UInt16 interruptStatus) {
@@ -425,6 +543,11 @@ void EmeraldSDHCBlockStorageDevice::doAsyncIO(UInt16 interruptStatus) {
 
     case kEmeraldSDHCStateAppCommandSent:
       EMIODBGLOG("Application command sent");
+
+    //
+    // SET_BLOCK_COUNT was accepted, continue with the data command.
+    //
+    case kEmeraldSDHCStateSetBlockCountSent:
 
     //
     // Starting of command execution.
@@ -458,6 +581,21 @@ void EmeraldSDHCBlockStorageDevice::doAsyncIO(UInt16 interruptStatus) {
       }
 
       //
+      // For MMC/eMMC, SET_BLOCK_COUNT (CMD23) must be sent directly before each
+      // multiple block read or write.  It is sent as part of this command so no
+      // other queued command can be placed between the pair.
+      //
+      if (!isSDCard() && _currentCommand->memoryDescriptor != nullptr && !_currentCommand->blockCountSet
+          && (_currentCommand->cmdEntry->command == kMMCCommandReadMultipleBlock
+              || _currentCommand->cmdEntry->command == kMMCCommandWriteMultipleBlock)) {
+        _currentCommand->blockCountSet = true;
+        _currentCommand->state = kEmeraldSDHCStateSetBlockCountSent;
+        EMIODBGLOG("Setting block count to %u", _currentCommand->blockCount);
+        sendAsyncCommand(&MMCCommandTable[kMMCCommandSetBlockCount], _currentCommand->blockCount);
+        break;
+      }
+
+      //
       // Application commands require the application prefix command be sent first.
       //
       if (isSDCard() && _currentCommand->state != kEmeraldSDHCStateAppCommandSent
@@ -470,7 +608,14 @@ void EmeraldSDHCBlockStorageDevice::doAsyncIO(UInt16 interruptStatus) {
       }
 
       if (_currentCommand->memoryDescriptor != nullptr) {
-        prepareAsyncDataTransfer(_currentCommand);
+        IOReturn prepStatus = prepareAsyncDataTransfer(_currentCommand);
+        if (prepStatus != kIOReturnSuccess) {
+          EMSYSLOG("Failed to prepare data transfer with status 0x%X", prepStatus);
+          // Do not let the completion path touch an unprepared DMA command.
+          _currentCommand->memoryDescriptor = nullptr;
+          abortCurrentCommand(prepStatus, false);
+          break;
+        }
       }
 
       //
@@ -492,6 +637,14 @@ void EmeraldSDHCBlockStorageDevice::doAsyncIO(UInt16 interruptStatus) {
         if (_currentCommand->state == kEmeraldSDHCStateDataTransfer) {
           break;
         }
+      } else if (_currentCommand->cmdEntry->response == kSDAResponseTypeR1b
+                 && (interruptStatus & kSDHCRegNormalIntStatusTransferComplete) == 0) {
+        //
+        // For R1b commands (CMD6, CMD7), Command Complete only marks the end of
+        // the response.  Wait for Transfer Complete, which the controller raises
+        // after the card releases DAT0 (busy end).
+        //
+        break;
       }
 
     case kEmeraldSDHCStateCommandSent:
@@ -608,6 +761,11 @@ IOReturn EmeraldSDHCBlockStorageDevice::prepareAsyncDataTransfer(EmeraldSDHCComm
         }
       }
 
+      if (status != kIOReturnSuccess) {
+        command->dmaCommand->clearMemoryDescriptor();
+        return status;
+      }
+
       _cardSlot->writeReg32(kSDHCRegADMASysAddress, (UInt32)descAddr);
       if (use64Bit) {
         _cardSlot->writeReg32(kSDHCRegADMASysAddressHi, (UInt32)(descAddr >> 32));
@@ -621,6 +779,7 @@ IOReturn EmeraldSDHCBlockStorageDevice::prepareAsyncDataTransfer(EmeraldSDHCComm
       status = command->dmaCommand->gen64IOVMSegments(&command->currentDataOffset, &segment, &numSegments);
       if (status != kIOReturnSuccess) {
         EMDBGLOG("Failed to generate SDMA segment with status 0x%X", status);
+        command->dmaCommand->clearMemoryDescriptor();
         return status;
       }
 
@@ -754,13 +913,20 @@ bool EmeraldSDHCBlockStorageDevice::sendAsyncCommand(const SDACommandTableEntry 
     // answer the next command.  Wait for DAT0 to be released before sending
     // any command, in addition to the controller inhibit bits.
     //
-    while (_cardSlot->readReg32(kSDHCRegPresentState)
-           & (kSDHCRegPresentStateCardCmdInhibit | kSDHCRegPresentStateCardDatInhibit | kSDHCRegPresentStateDatLineActive)
-           || (_cardSlot->readReg32(kSDHCRegPresentState) & kSDHCRegPresentStateDatLineLevel) == 0) {
+    // The wait covers up to 30 seconds, which is longer than the controller
+    // data timeout and enough for large writes with internal housekeeping.
+    //
+    while (true) {
+      UInt32 presentState = _cardSlot->readReg32(kSDHCRegPresentState);
+      if ((presentState & (kSDHCRegPresentStateCardCmdInhibit | kSDHCRegPresentStateCardDatInhibit | kSDHCRegPresentStateDatLineActive)) == 0
+          && (presentState & kSDHCRegPresentStateDatLineLevel) != 0) {
+        break;
+      }
+
       IODelay(10);
       ddd++;
 
-      if (ddd > 500000) {
+      if (ddd > 3000000) {
         EMSYSLOG("Timeout waiting for CMD/DAT inhibit or card busy! state %X int %X err %X adma err %X",
                  _cardSlot->readReg32(kSDHCRegPresentState), _cardSlot->readReg16(kSDHCRegNormalIntStatus),
                  _cardSlot->readReg16(kSDHCRegErrorIntStatus), _cardSlot->readReg8(kSDHCRegADMAErrorStatus));

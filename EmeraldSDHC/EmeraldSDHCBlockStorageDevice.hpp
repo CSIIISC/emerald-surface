@@ -15,6 +15,7 @@
 #include <IOKit/storage/IOStorage.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <IOKit/IOTimerEventSource.h>
+#include <kern/thread.h>
 
 #include "EmeraldSDHCSlot.hpp"
 #include "EmeraldSDHCCommand.hpp"
@@ -33,6 +34,19 @@ typedef struct {
   IOMemoryDescriptor  *memoryDescriptor;
   IOByteCount         memoryDescriptorOffset;
 } EmeraldSDHCAsyncCommandArgs;
+
+typedef struct {
+  SInt32              pending;
+  IOReturn            status;
+  UInt64              actualByteCount;
+  UInt64              totalBytes;
+  IOStorageCompletion completion;
+} EmeraldSDHCAsyncIOChunkState;
+
+typedef struct {
+  bool     done;
+  IOReturn status;
+} EmeraldSDHCSyncWaitState;
 
 class EmeraldSDHCBlockStorageDevice : public IOBlockStorageDevice {
   OSDeclareDefaultStructors(EmeraldSDHCBlockStorageDevice);
@@ -99,8 +113,16 @@ private:
   EmeraldSDHCCommand **_initialCommands = nullptr;
 
   IOLock   *_syncCommandLock      = nullptr;
-  bool     _isSleepingSyncCommand = false;
-  IOReturn _syncCommandResult;
+  IORecursiveLock *_syncCommandMutex = nullptr;
+
+  //
+  // Card recovery state.
+  //
+  thread_call_t       _recoveryThread = nullptr;
+  bool                _needsCardRecovery = false;
+  bool                _recoveryScheduled = false;
+  thread_t            _recoveryOwnerThread = nullptr;
+  EmeraldSDHCCommand *_recoveryQueuedCommand = nullptr;
 
   //
   // Power management state.
@@ -164,6 +186,10 @@ private:
   void doAsyncIO(UInt16 interruptStatus = 0);
   void startNextCommand();
   void abortCurrentCommand(IOReturn result, bool resetHost);
+  void scheduleCardRecovery();
+  void handleCardRecovery();
+  IOReturn resumeAfterRecoveryGated();
+  void handleAsyncIOChunkCompletion(void *parameter, IOReturn status, UInt64 actualByteCount);
   IOReturn prepareAsyncDataTransfer(EmeraldSDHCCommand *command);
   IOReturn executeAsyncDataTransfer(EmeraldSDHCCommand *command, UInt16 interruptStatus);
   bool sendAsyncCommand(const SDACommandTableEntry *cmdEntry, UInt32 arg);
