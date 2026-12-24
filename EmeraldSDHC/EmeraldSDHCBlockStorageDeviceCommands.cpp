@@ -652,14 +652,26 @@ void EmeraldSDHCBlockStorageDevice::doAsyncIO(UInt16 interruptStatus) {
         if (_currentCommand->state == kEmeraldSDHCStateDataTransfer) {
           break;
         }
-      } else if (_currentCommand->cmdEntry->response == kSDAResponseTypeR1b
-                 && (interruptStatus & kSDHCRegNormalIntStatusTransferComplete) == 0) {
+      } else if (_currentCommand->cmdEntry->response == kSDAResponseTypeR1b) {
         //
         // For R1b commands (CMD6, CMD7), Command Complete only marks the end of
         // the response.  Wait for Transfer Complete, which the controller raises
         // after the card releases DAT0 (busy end).
         //
-        break;
+        if (interruptStatus & kSDHCRegNormalIntStatusCommandComplete) {
+          _currentCommand->r1bCommandComplete = true;
+        }
+        if (interruptStatus & kSDHCRegNormalIntStatusTransferComplete) {
+          _currentCommand->r1bBusyComplete = true;
+        }
+        //
+        // Some cards end busy before the command completes.  Wait until both
+        // Command Complete and Transfer Complete have been processed before
+        // reading the response and moving to the next command.
+        //
+        if (!_currentCommand->r1bCommandComplete || !_currentCommand->r1bBusyComplete) {
+          break;
+        }
       }
 
     case kEmeraldSDHCStateCommandSent:

@@ -54,6 +54,8 @@ public:
   UInt32               timeoutMS = 0;
   bool needsResponse = false;
   bool blockCountSet = false;
+  bool r1bCommandComplete = false;
+  bool r1bBusyComplete = false;
   bool isRecoveryCommand = false;
   SDACommandResponse *cmdResponse;
   

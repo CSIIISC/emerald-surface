@@ -28,6 +28,8 @@ void EmeraldSDHCCommand::zeroCommand() {
   state = kEmeraldSDHCStateDone;
   needsResponse = false;
   blockCountSet = false;
+  r1bCommandComplete = false;
+  r1bBusyComplete = false;
   isRecoveryCommand = false;
   memoryDescriptor = nullptr;
   memoryDescriptorOffset = 0;
