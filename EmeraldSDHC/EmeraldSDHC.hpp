@@ -31,6 +31,7 @@ private:
   bool                    _forceCardPresent = false;
   bool                    _pollingInterrupts = false;
   bool                    _pollActive        = false;
+  bool                    _inPollLoop        = false;
   UInt32                  _hwIntCount        = 0;
   UInt32                  _pollIntCount      = 0;
   IOWorkLoop             *_workLoop       = nullptr;
@@ -99,6 +100,7 @@ public:
   // active in polled mode, so idle I/O does not cause periodic wakeups.
   //
   void setInterruptPollingActive(bool active);
+  void pollInterruptsNow();
 
   //
   // Diagnostics: interrupt counters (cumulative since boot).

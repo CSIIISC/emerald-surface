@@ -50,6 +50,7 @@ public:
   }
   inline bool isForceCardPresent() { return _hostController->isForceCardPresent(); }
   inline void setInterruptPollingActive(bool active) { _hostController->setInterruptPollingActive(active); }
+  inline void pollInterruptsNow() { _hostController->pollInterruptsNow(); }
   inline bool isPolledInterruptMode() { return _hostController->isPolledInterruptMode(); }
   inline UInt32 getHWInterruptCount() { return _hostController->getHWInterruptCount(); }
   inline UInt32 getPollInterruptCount() { return _hostController->getPollInterruptCount(); }

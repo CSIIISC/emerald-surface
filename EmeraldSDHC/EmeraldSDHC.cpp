@@ -207,6 +207,21 @@ void EmeraldSDHC::setInterruptPollingActive(bool active) {
   }
 }
 
+void EmeraldSDHC::pollInterruptsNow() {
+  //
+  // Start polling right after a command is sent, without waiting for the first
+  // 1 ms timer tick.  Called on the work loop thread from startNextCommand.
+  //
+  //
+  // If already inside the poll loop (a completion started the next command),
+  // return and let that loop pick up the new command.  This keeps the stack
+  // depth constant for long command chains.
+  //
+  if (_pollingInterrupts && _pollActive && !_inPollLoop) {
+    pollInterrupts(nullptr);
+  }
+}
+
 void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
   if (!_pollActive) {
     return;
@@ -222,6 +237,7 @@ void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
   // (command timeouts, statistics) when the card is busy for a long time.
   //
   const int kPollLoops = 20000; // up to about 200 ms per pass
+  _inPollLoop = true;
   for (int i = 0; i < kPollLoops && _pollActive; i++) {
     if (_cardSlotBaseMemory[0] != nullptr) {
       volatile UInt16 *statusReg = (volatile UInt16 *)((volatile UInt8 *)_cardSlotBaseMemory[0] + kSDHCRegNormalIntStatus);
@@ -234,6 +250,7 @@ void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
       IODelay(10);
     }
   }
+  _inPollLoop = false;
 
   // A command is still pending, check again after a short timer delay.
   if (_pollActive && _pollTimer != nullptr) {

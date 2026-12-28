@@ -407,6 +407,12 @@ void EmeraldSDHCBlockStorageDevice::startNextCommand() {
     _timerEventSourceTimeouts->setTimeoutMS(_currentCommand->timeoutMS);
     _cardSlot->setInterruptPollingActive(true);
     doAsyncIO();
+    //
+    // In polled mode, start polling at once instead of waiting 1 ms for the
+    // poll timer.  Returns when the command chain finishes or after the
+    // bounded spin; the timer re-arms polling if the card is still busy.
+    //
+    _cardSlot->pollInterruptsNow();
   } else {
     _timerEventSourceTimeouts->cancelTimeout();
     _cardSlot->setInterruptPollingActive(false);
