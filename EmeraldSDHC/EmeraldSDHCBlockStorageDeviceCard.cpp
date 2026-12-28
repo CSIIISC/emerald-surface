@@ -457,7 +457,19 @@ bool EmeraldSDHCBlockStorageDevice::switchMMCExtendedCSD(MMCSwitchAccessBits acc
   UInt32 arg = ((access << kMMCSwitchAccessShift) & kMMCSwitchAccessMask)
     | ((index << kMMCSwitchIndexShift) & kMMCSwitchIndexMask)
     | ((value << kMMCSwitchValueShift) & kMMCSwitchValueMask);
-  return doSyncCommand(kMMCCommandSwitch, arg, kSDATimeout_10sec) == kIOReturnSuccess;
+  SDACommandResponse response = { };
+  if (doSyncCommand(kMMCCommandSwitch, arg, kSDATimeout_10sec, &response) != kIOReturnSuccess) {
+    return false;
+  }
+  //
+  // R1 card status bit 7 is SWITCH_ERROR: the card rejected the value
+  // (for example an unsupported bus width) and kept its current setting.
+  //
+  if ((access == kMMCSwitchAccessWriteByte) && (response.bytes4[0] & 0x80) != 0) {
+    EMSYSLOG("CMD6 rejected: index %u value 0x%X status 0x%X", index, value, response.bytes4[0]);
+    return false;
+  }
+  return true;
 }
 
 bool EmeraldSDHCBlockStorageDevice::switchMMCSpeed() {
@@ -479,15 +491,23 @@ bool EmeraldSDHCBlockStorageDevice::switchMMCSpeed() {
   _cardSlot->setControllerDMAMode(_hcTransferType);
 
   //
-  // Use 8-bit bus width when both the host and the card support it.
+  // Use 8-bit bus width when the host supports it and the card accepts it.
+  // eMMC has no read-only "supported widths" field; the switch command
+  // itself is the test (same approach as Linux mmc_select_bus_width).
   //
   SDABusWidth busWidth = kSDABusWidth4;
-  if ((hostCaps & kSDHCRegCapabilitiesEmbedded8BitSupported) && (_mmcExtendedCSD.busWidth & kMMCBusWidth8Bit)) {
-    busWidth = kSDABusWidth8;
+  if (hostCaps & kSDHCRegCapabilitiesEmbedded8BitSupported) {
+    if (setCardBusWidth(kSDABusWidth8, false)) {
+      busWidth = kSDABusWidth8;
+    } else {
+      EMSYSLOG("Card did not accept 8-bit bus width, using 4-bit");
+    }
   }
-  if (!setCardBusWidth(busWidth, false)) {
-    EMSYSLOG("Failed to set MMC bus width");
-    return false;
+  if (busWidth != kSDABusWidth8) {
+    if (!setCardBusWidth(kSDABusWidth4, false)) {
+      EMSYSLOG("Failed to set MMC bus width");
+      return false;
+    }
   }
 
   //
