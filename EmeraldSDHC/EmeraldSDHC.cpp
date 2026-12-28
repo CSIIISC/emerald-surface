@@ -213,21 +213,29 @@ void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
   }
 
   //
-  // Only forward to slot handlers when the controller actually has a pending
-  // interrupt status. Reading 0 (no hardware interrupt) avoids busy-looping and
-  // false command completions in polled mode.
+  // Polled interrupt mode: there is no hardware interrupt, so wait for the
+  // controller status in a tight loop (10 us steps) instead of waking up from
+  // the 1 ms timer for every completion.  A timer wakeup costs 1-2 ms per
+  // command, which makes small (4 KB) random I/O very slow.
+  // The loop exits as soon as the completed command deactivates polling.
+  // It is bounded so the work loop can still run other event sources
+  // (command timeouts, statistics) when the card is busy for a long time.
   //
-  bool hasPending = false;
-  if (_cardSlotBaseMemory[0] != nullptr) {
-    volatile UInt16 *statusReg = (volatile UInt16 *)((volatile UInt8 *)_cardSlotBaseMemory[0] + kSDHCRegNormalIntStatus);
-    hasPending = (*statusReg != 0);
-  }
-  if (hasPending) {
-    _pollIntCount++;
-    handleInterrupt(this, _intEventSource, 0);
+  const int kPollLoops = 20000; // up to about 200 ms per pass
+  for (int i = 0; i < kPollLoops && _pollActive; i++) {
+    if (_cardSlotBaseMemory[0] != nullptr) {
+      volatile UInt16 *statusReg = (volatile UInt16 *)((volatile UInt8 *)_cardSlotBaseMemory[0] + kSDHCRegNormalIntStatus);
+      if (*statusReg != 0) {
+        _pollIntCount++;
+        handleInterrupt(this, _intEventSource, 0);
+      }
+    }
+    if (_pollActive) {
+      IODelay(10);
+    }
   }
 
-  // A completed command may have deactivated polling, so check again.
+  // A command is still pending, check again after a short timer delay.
   if (_pollActive && _pollTimer != nullptr) {
     _pollTimer->setTimeoutMS(1);
   }

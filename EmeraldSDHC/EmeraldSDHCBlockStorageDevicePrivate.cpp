@@ -73,10 +73,11 @@ void EmeraldSDHCBlockStorageDevice::handleInterrupt() {
 void EmeraldSDHCBlockStorageDevice::handleStatsTimer(IOTimerEventSource *sender) {
   if (_statCmds != 0) {
     UInt64 avgUs = _statLatencySumUs / _statCmds;
-    EMSYSLOG("stats2s: cmds=%llu mb=%llu avg=%lluus max=%lluus >1ms=%llu >10ms=%llu >100ms=%llu err=%u rec=%u hw=%u poll=%u caps=%llX clk=%X",
+    EMSYSLOG("stats2s: cmds=%llu mb=%llu avg=%lluus max=%lluus >1ms=%llu >10ms=%llu >100ms=%llu err=%u rec=%u hw=%u poll=%u caps=%llX clk=%X hc1=%X",
              _statCmds, _statBytes >> 20, avgUs, _statLatencyMaxUs, _statSlow1ms, _statSlow10ms, _statSlow100ms,
              _statErrors, _statRecoveries, _cardSlot->getHWInterruptCount(), _cardSlot->getPollInterruptCount(),
-             (unsigned long long)_cardSlot->getControllerCapabilities(), _cardSlot->readReg16(kSDHCRegClockControl));
+             (unsigned long long)_cardSlot->getControllerCapabilities(), _cardSlot->readReg16(kSDHCRegClockControl),
+             _cardSlot->readReg16(kSDHCRegHostControl1));
 
     _statCmds         = 0;
     _statBytes        = 0;

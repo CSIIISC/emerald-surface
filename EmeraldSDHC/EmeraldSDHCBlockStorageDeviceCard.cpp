@@ -503,6 +503,9 @@ bool EmeraldSDHCBlockStorageDevice::switchMMCSpeed() {
     _cardSlot->setControllerClock(_mmcMaxStandardClock);
   }
 
+  EMSYSLOG("MMC configured: bus width %u, HC1 0x%X, HC2 0x%X, clock 0x%X, extcsd busWidth 0x%X, deviceType 0x%X", busWidth == kSDABusWidth8 ? 8 : 4, _cardSlot->readReg16(kSDHCRegHostControl1),
+           _cardSlot->readReg16(kSDHCRegHostControl2), _cardSlot->readReg16(kSDHCRegClockControl),
+           _mmcExtendedCSD.busWidth, _mmcExtendedCSD.deviceType);
   EMDBGLOG("MMC configured: bus width %u, HC1 0x%X, HC2 0x%X, clock 0x%X",
            busWidth == kSDABusWidth8 ? 8 : 4, _cardSlot->readReg16(kSDHCRegHostControl1),
            _cardSlot->readReg16(kSDHCRegHostControl2), _cardSlot->readReg16(kSDHCRegClockControl));
