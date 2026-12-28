@@ -31,6 +31,8 @@ private:
   bool                    _forceCardPresent = false;
   bool                    _pollingInterrupts = false;
   bool                    _pollActive        = false;
+  UInt32                  _hwIntCount        = 0;
+  UInt32                  _pollIntCount      = 0;
   IOWorkLoop             *_workLoop       = nullptr;
   IOInterruptEventSource *_intEventSource = nullptr;
   IOTimerEventSource     *_pollTimer     = nullptr;
@@ -97,6 +99,13 @@ public:
   // active in polled mode, so idle I/O does not cause periodic wakeups.
   //
   void setInterruptPollingActive(bool active);
+
+  //
+  // Diagnostics: interrupt counters (cumulative since boot).
+  //
+  inline bool isPolledInterruptMode() const { return _pollingInterrupts; }
+  inline UInt32 getHWInterruptCount() const { return _hwIntCount; }
+  inline UInt32 getPollInterruptCount() const { return _pollIntCount; }
 };
 
 #endif

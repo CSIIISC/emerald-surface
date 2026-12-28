@@ -58,6 +58,22 @@ private:
   EmeraldSDHCSlot *_cardSlot = nullptr;
   IOCommandGate   *_cmdGate  = nullptr;
   IOTimerEventSource *_timerEventSourceTimeouts = nullptr;
+  IOTimerEventSource *_statsTimer = nullptr;
+
+  //
+  // Per-window command statistics (reported every 2 seconds while active).
+  //
+  UInt64 _cmdStartTime       = 0;
+  UInt64 _statCmds           = 0;
+  UInt64 _statBytes          = 0;
+  UInt64 _statLatencySumUs   = 0;
+  UInt64 _statLatencyMaxUs   = 0;
+  UInt64 _statSlow1ms        = 0;
+  UInt64 _statSlow10ms       = 0;
+  UInt64 _statSlow100ms      = 0;
+  UInt32 _statErrors         = 0;
+  UInt32 _statTimeouts       = 0;
+  UInt32 _statRecoveries     = 0;
 
   UInt16 _maskWaiting;
 
@@ -147,6 +163,7 @@ private:
   
 
   void handleIOTimeout(IOTimerEventSource *sender);
+  void handleStatsTimer(IOTimerEventSource *sender);
 
   //
   // Internal host controller functions.

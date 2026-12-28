@@ -128,6 +128,7 @@ bool EmeraldSDHC::start(IOService *provider) {
       break;
     }
     _intEventSource->enable();
+    setProperty("PolledInterrupts", _pollingInterrupts ? kOSBooleanTrue : kOSBooleanFalse);
 
     if (_pollingInterrupts) {
       _pollTimer = IOTimerEventSource::timerEventSource(this,
@@ -184,6 +185,8 @@ IOWorkLoop* EmeraldSDHC::getWorkLoop() const {
 }
 
 void EmeraldSDHC::handleInterrupt(OSObject *owner, IOInterruptEventSource *src, int intCount) {
+  _hwIntCount++;
+
   //
   // TODO: handle multiple slots.
   //
@@ -220,6 +223,7 @@ void EmeraldSDHC::pollInterrupts(IOTimerEventSource *sender) {
     hasPending = (*statusReg != 0);
   }
   if (hasPending) {
+    _pollIntCount++;
     handleInterrupt(this, _intEventSource, 0);
   }
 

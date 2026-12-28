@@ -8,6 +8,8 @@
 //
 
 #include "EmeraldSDHCBlockStorageDevice.hpp"
+#include <kern/clock.h>
+#include <mach/mach_time.h>
 #include <libkern/OSAtomic.h>
 
 static const SDACommandTableEntry MMCCommandTable[] = {
@@ -401,6 +403,7 @@ void EmeraldSDHCBlockStorageDevice::startNextCommand() {
     //
     // Arm the timeout for every command, including commands that were queued.
     //
+    _cmdStartTime = mach_absolute_time();
     _timerEventSourceTimeouts->setTimeoutMS(_currentCommand->timeoutMS);
     _cardSlot->setInterruptPollingActive(true);
     doAsyncIO();
@@ -424,6 +427,12 @@ void EmeraldSDHCBlockStorageDevice::abortCurrentCommand(IOReturn result, bool re
            _cardSlot->readReg16(kSDHCRegHostControl1), _cardSlot->readReg16(kSDHCRegHostControl2),
            _cardSlot->readReg16(kSDHCRegClockControl), _cardSlot->readReg16(kSDHCRegBlockSize),
            _cardSlot->readReg16(kSDHCRegBlockCount), _cardSlot->readReg16(kSDHCRegTransferMode));
+
+  _statErrors++;
+  if (result == kIOReturnTimeout) {
+    _statTimeouts++;
+  }
+  _cmdStartTime = 0;
 
   _currentCommand->result = result;
   _currentCommand->state = kEmeraldSDHCStateComplete;
@@ -477,6 +486,7 @@ void EmeraldSDHCBlockStorageDevice::handleCardRecovery() {
   while (_needsCardRecovery) {
     attempt++;
     if (attempt == 1) {
+      _statRecoveries++;
       EMSYSLOG("Reinitializing card after command failure");
     } else if ((attempt % 20) == 0) {
       EMSYSLOG("Card recovery attempt %d failed, still retrying", attempt);
@@ -691,6 +701,33 @@ void EmeraldSDHCBlockStorageDevice::doAsyncIO(UInt16 interruptStatus) {
     //
     case kEmeraldSDHCStateComplete: {
       EmeraldSDHCCommand *completedCommand = _currentCommand;
+
+      //
+      // Update per-window command statistics.
+      //
+      if (_cmdStartTime != 0) {
+        UInt64 elapsedNs = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time() - _cmdStartTime, &elapsedNs);
+        UInt64 elapsedUs = elapsedNs / 1000;
+        _cmdStartTime = 0;
+        _statCmds++;
+        _statLatencySumUs += elapsedUs;
+        if (elapsedUs > _statLatencyMaxUs) {
+          _statLatencyMaxUs = elapsedUs;
+        }
+        if (elapsedUs >= 1000) {
+          _statSlow1ms++;
+        }
+        if (elapsedUs >= 10000) {
+          _statSlow10ms++;
+        }
+        if (elapsedUs >= 100000) {
+          _statSlow100ms++;
+        }
+        if (completedCommand->memoryDescriptor != nullptr) {
+          _statBytes += (UInt64)completedCommand->blockCountTotal * completedCommand->blockSize;
+        }
+      }
 
       _timerEventSourceTimeouts->cancelTimeout();
 

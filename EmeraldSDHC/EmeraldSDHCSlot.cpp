@@ -217,11 +217,21 @@ bool EmeraldSDHCSlot::setControllerClock(UInt32 speedHz) {
   //
   // Calculate clock divisor.
   //
-  UInt32 clockDiv;
-  for (clockDiv = 1; (baseClock / clockDiv) > speedHz; clockDiv <<= 1);
-  EMDBGLOG("Clock will be set to %u %s using divisor %u",
-           speedHz >= MHz ? (baseClock / clockDiv) / MHz : (baseClock / clockDiv) / kHz,
-           speedHz >= MHz ? "MHz" : "kHz", clockDiv);
+  UInt32 realDiv;
+  for (realDiv = 1; (baseClock / realDiv) > speedHz && realDiv < 2048; realDiv <<= 1);
+  if (realDiv > 2046) {
+    realDiv = 2046;
+  }
+
+  //
+  // The 10-bit Frequency Select field stores the divisor divided by two
+  // (0 selects the undivided base clock).  Writing the divisor itself makes
+  // the card run at half of the requested clock.
+  //
+  UInt32 clockDiv = realDiv >> 1;
+  EMDBGLOG("Clock will be set to %u %s using divisor %u (field 0x%X)",
+           speedHz >= MHz ? (baseClock / realDiv) / MHz : (baseClock / realDiv) / kHz,
+           speedHz >= MHz ? "MHz" : "kHz", realDiv, clockDiv);
 
   //
   // Set clock divisor and start SD clock.

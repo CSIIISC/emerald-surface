@@ -8,6 +8,8 @@
 //
 
 #include "EmeraldSDHCBlockStorageDevice.hpp"
+#include <kern/clock.h>
+#include <mach/mach_time.h>
 
 OSDefineMetaClassAndStructors(EmeraldSDHCBlockStorageDevice, super);
 
@@ -45,6 +47,20 @@ bool EmeraldSDHCBlockStorageDevice::start(IOService *provider) {
       break;
     }
     getWorkLoop()->addEventSource(_timerEventSourceTimeouts);
+
+    //
+    // Periodic statistics timer.  Reports command throughput and latency every
+    // two seconds while commands are completing.
+    //
+    _statsTimer = IOTimerEventSource::timerEventSource(this,
+        OSMemberFunctionCast(IOTimerEventSource::Action, this, &EmeraldSDHCBlockStorageDevice::handleStatsTimer));
+    if (_statsTimer != nullptr) {
+      if (getWorkLoop()->addEventSource(_statsTimer) == kIOReturnSuccess) {
+        _statsTimer->setTimeoutMS(2000);
+      } else {
+        OSSafeReleaseNULL(_statsTimer);
+      }
+    }
     
     //
     // Initialize command pool and queue.
@@ -210,6 +226,14 @@ void EmeraldSDHCBlockStorageDevice::stop(IOService *provider) {
     _syncCommandMutex = nullptr;
   }
   
+  if (_statsTimer != nullptr) {
+    _statsTimer->cancelTimeout();
+    if (getWorkLoop() != nullptr) {
+      getWorkLoop()->removeEventSource(_statsTimer);
+    }
+    OSSafeReleaseNULL(_statsTimer);
+  }
+
   for (int i = 0; i < kSDAInitialCommandPoolSize; i++) {
     OSSafeReleaseNULL(_initialCommands[i]);
   }
