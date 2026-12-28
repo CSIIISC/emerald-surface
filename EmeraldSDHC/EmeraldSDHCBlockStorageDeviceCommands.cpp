@@ -230,11 +230,21 @@ EmeraldSDHCCommand* EmeraldSDHCBlockStorageDevice::getNextCommandQueue() {
   return command;
 }
 
-void EmeraldSDHCBlockStorageDevice::flushCommandQueue() {
+void EmeraldSDHCBlockStorageDevice::flushCommandQueue(IOReturn result) {
   EmeraldSDHCCommand *command;
   while (!queue_empty(&_cmdQueue)) {
     queue_remove_first(&_cmdQueue, command, EmeraldSDHCCommand*, queueChain);
+    command->result = result;
     command->state = kEmeraldSDHCStateDone;
+    //
+    // Complete the deferred request so the caller is not left waiting forever
+    // when a command aborts while later chunks are still queued.
+    //
+    if (command->memoryDescriptor != nullptr && command->dmaCommand != nullptr) {
+      command->dmaCommand->clearMemoryDescriptor();
+    }
+    IOStorage::complete(&command->completion, result,
+                        result == kIOReturnSuccess ? (command->blockCountTotal * command->blockSize) : 0);
     _cmdPool->returnCommand(command);
   }
 }
@@ -458,6 +468,12 @@ void EmeraldSDHCBlockStorageDevice::abortCurrentCommand(IOReturn result, bool re
   doAsyncIO();
 
   //
+  // Fail any commands that are still queued so their callers are not left
+  // waiting forever while card recovery blocks the queue.
+  //
+  flushCommandQueue(result);
+
+  //
   // After any failed command, reinitialize the controller and card before any
   // further request runs.  A reset of the host data lines alone does not reset
   // the card state, and a card left busy or in data state ignores all commands.
@@ -489,12 +505,12 @@ void EmeraldSDHCBlockStorageDevice::handleCardRecovery() {
   //
   IORecursiveLockLock(_syncCommandMutex);
 
-  while (_needsCardRecovery) {
+  while (_needsCardRecovery && attempt < 50) {
     attempt++;
     if (attempt == 1) {
       _statRecoveries++;
       EMSYSLOG("Reinitializing card after command failure");
-    } else if ((attempt % 20) == 0) {
+    } else if ((attempt % 10) == 0) {
       EMSYSLOG("Card recovery attempt %d failed, still retrying", attempt);
     }
 
@@ -507,6 +523,11 @@ void EmeraldSDHCBlockStorageDevice::handleCardRecovery() {
       break;
     }
     IOSleep(100);
+  }
+
+  if (_needsCardRecovery) {
+    EMSYSLOG("Card recovery failed after %d attempt(s); giving up", attempt);
+    _needsCardRecovery = false;
   }
 
   IORecursiveLockUnlock(_syncCommandMutex);

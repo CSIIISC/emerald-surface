@@ -199,7 +199,7 @@ private:
   EmeraldSDHCCommand *allocatePoolCommand();
   void addCommandToQueue(EmeraldSDHCCommand *command);
   EmeraldSDHCCommand *getNextCommandQueue();
-  void flushCommandQueue();
+  void flushCommandQueue(IOReturn result = kIOReturnAborted);
   
   void doAsyncIO(UInt16 interruptStatus = 0);
   void startNextCommand();
